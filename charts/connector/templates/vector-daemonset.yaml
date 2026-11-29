@@ -1,0 +1,167 @@
+{{- if .Values.features.logs }}
+# =============================================================================
+# Log-collection DaemonSet (feature "logs").
+#
+# One Vector pod per node tails Argo Workflows pod logs from the node's
+# /var/log/pods and ships them to the sink configured in values (logs.sink).
+# It runs as root, tolerates every taint, and is kept off control-plane nodes
+# by nodeAffinity. Nothing here renders when features.logs is false.
+# =============================================================================
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "connector.fullname" . }}-vector
+  namespace: {{ .Release.Namespace }}
+  labels:
+    helm.sh/chart: {{ include "connector.chart" . }}
+    app.kubernetes.io/name: {{ include "connector.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: log-collector
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/part-of: connector
+    {{- if .Chart.AppVersion }}
+    app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "connector.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: log-collector
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  template:
+    metadata:
+      annotations:
+        # Roll the DaemonSet whenever the Vector config changes.
+        checksum/config: {{ include (print $.Template.BasePath "/vector-config.yaml") . | sha256sum }}
+        {{- with .Values.logs.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        app.kubernetes.io/name: {{ include "connector.name" . }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: log-collector
+        {{- with .Values.logs.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "connector.fullname" . }}-vector
+      terminationGracePeriodSeconds: 60
+      {{- with .Values.logs.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.logs.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.logs.excludeNodeLabels }}
+      {{- $nodes := (lookup "v1" "Node" "" "").items | default list }}
+      {{- $survivors := 0 }}
+      {{- range $node := $nodes }}
+        {{- $keep := true }}
+        {{- range $label := $.Values.logs.excludeNodeLabels }}
+          {{- if hasKey ($node.metadata.labels | default dict) $label }}
+            {{- $keep = false }}
+          {{- end }}
+        {{- end }}
+        {{- if $keep }}{{- $survivors = add1 $survivors }}{{- end }}
+      {{- end }}
+      {{- if or (eq (len $nodes) 0) (gt $survivors 0) }}
+      # Tolerations only ever add nodes, so the control-plane carve-out is nodeAffinity.
+      # Skipped when no node would survive it: a single-node cluster runs workflow
+      # pods on the control plane, so the carve-out would collect nothing at all.
+      # lookup comes back empty under helm template and dry-run, hence the len arm.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  {{- range .Values.logs.excludeNodeLabels }}
+                  - key: {{ . }}
+                    operator: DoesNotExist
+                  {{- end }}
+      {{- end }}
+      {{- end }}
+      securityContext:
+        {{- if .Values.logs.runAsRoot }}
+        # Reading /var/log/pods and the container-runtime log files generally
+        # requires root; these files are root-owned on most distros. Set
+        # logs.runAsRoot=false if your nodes make the logs group-readable.
+        runAsUser: 0
+        runAsNonRoot: false
+        {{- else }}
+        runAsNonRoot: true
+        {{- end }}
+        fsGroup: 0
+        # Unset is Unconfined on any kubelet without seccompDefault, which is most of them.
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: vector
+          image: "{{ .Values.logs.vector.image.repository }}{{ if .Values.logs.vector.image.digest }}@{{ .Values.logs.vector.image.digest }}{{ else }}:{{ .Values.logs.vector.image.tag }}{{ end }}"
+          imagePullPolicy: {{ .Values.logs.vector.image.pullPolicy }}
+          args:
+            - --config-dir
+            - /etc/vector/
+          env:
+            - name: VECTOR_SELF_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: VECTOR_SELF_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: VECTOR_SELF_POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            {{- with .Values.logs.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- if and (eq .Values.logs.sink.type "s3") .Values.logs.sink.s3.auth.secretName }}
+          # Inject S3 credentials (e.g. AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY)
+          # from a Secret you manage. Leave secretName empty to use an
+          # IRSA / node instance role instead.
+          envFrom:
+            - secretRef:
+                name: {{ .Values.logs.sink.s3.auth.secretName }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.logs.vector.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: config
+              mountPath: /etc/vector/
+              readOnly: true
+            - name: data-dir
+              mountPath: /vector-data-dir
+            - name: var-log
+              mountPath: /var/log/
+              readOnly: true
+      volumes:
+        # Projected volume sourcing the Vector config from its ConfigMap.
+        - name: config
+          projected:
+            sources:
+              - configMap:
+                  name: {{ include "connector.fullname" . }}-vector
+        # Vector checkpoints/buffers; hostPath so read progress survives restarts.
+        - name: data-dir
+          hostPath:
+            path: /var/lib/vector
+            type: DirectoryOrCreate
+        # Pod logs live under /var/log/pods, symlinked into /var/log/containers. Both are under this one mount, and Chart.yaml requires k8s >= 1.25, which is past the dockershim removal that put log files outside /var/log.
+        - name: var-log
+          hostPath:
+            path: /var/log
+{{- end }}

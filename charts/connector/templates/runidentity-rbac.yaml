@@ -1,0 +1,97 @@
+{{- if .Values.runIdentity.templates }}
+{{- if not .Values.features.runIdentity }}
+{{- fail "runIdentity.templates is set but features.runIdentity is false; set features.runIdentity=true or clear the templates, so the permissions installed and the permissions used never disagree" }}
+{{- end }}
+{{- if not .Values.runIdentity.namespaces }}
+{{- fail "runIdentity.templates is set but runIdentity.namespaces is empty; list the namespaces the union may be bound into (a ClusterRoleBinding is not offered)" }}
+{{- end }}
+# Feature "runIdentity". Two blocks, both bound per namespace and not cluster-wide.
+#
+# The first is the object management the connector needs to build a run identity
+# at all: create/get/update/delete on the ServiceAccount, Role and RoleBinding it
+# writes, plus list so the repair-then-reap sweep can find orphans. resourceNames
+# cannot narrow these, because the names are minted per run.
+#
+# The second is the union of every permission template. Kubernetes refuses to let
+# a subject create a Role granting permissions it does not hold, so the connector
+# has to hold everything any template can render, standing. Rules whose
+# resourceNames contain a ${parameter} are widened here to every name, because the
+# connector must hold the permission for whatever value someone picks.
+#
+# Read this whole object before installing. It is the ceiling on what any dagweave
+# user can ever be granted in these namespaces.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "connector.fullname" . }}-run-identity
+  labels:
+    {{- include "connector.labels" . | nindent 4 }}
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - serviceaccounts
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resources:
+  - roles
+  - rolebindings
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+{{- range .Values.runIdentity.templates }}
+# --- from template "{{ .id }}" ---
+{{- range .rules }}
+- apiGroups:
+  {{- toYaml (.apiGroups | default (list "")) | nindent 2 }}
+  {{- if .resources }}
+  resources:
+  {{- toYaml .resources | nindent 2 }}
+  {{- end }}
+  {{- if .nonResourceURLs }}
+  nonResourceURLs:
+  {{- toYaml .nonResourceURLs | nindent 2 }}
+  {{- end }}
+  {{- $parameterised := false }}
+  {{- range .resourceNames }}{{ if contains "${" . }}{{ $parameterised = true }}{{ end }}{{- end }}
+  {{- if and .resourceNames (not $parameterised) }}
+  resourceNames:
+  {{- toYaml .resourceNames | nindent 2 }}
+  {{- else if $parameterised }}
+  # resourceNames dropped: this template lets a user name the object, so the
+  # connector must hold the verb for every name in these namespaces.
+  {{- end }}
+  verbs:
+  {{- toYaml .verbs | nindent 2 }}
+{{- end }}
+{{- end }}
+{{- range $ns := .Values.runIdentity.namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "connector.fullname" $ }}-run-identity
+  namespace: {{ $ns }}
+  labels:
+    {{- include "connector.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "connector.fullname" $ }}-run-identity
+subjects:
+- kind: ServiceAccount
+  name: {{ include "connector.serviceAccountName" $ }}
+  namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- end }}

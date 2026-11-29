@@ -1,0 +1,82 @@
+version: "2"
+run:
+  allow-parallel-runners: true
+  # Without these the source integration suites are invisible to the linter.
+  build-tags:
+    - pg_integration
+    - s3_integration
+linters:
+  default: none
+  enable:
+    - copyloopvar
+    - depguard
+    - dupl
+    - errcheck
+    - ginkgolinter
+    - goconst
+    - gocyclo
+    - gosec
+    - govet
+    - ineffassign
+    - lll
+    - modernize
+    - misspell
+    - nakedret
+    - prealloc
+    - revive
+    - staticcheck
+    - unconvert
+    - unparam
+    - unused
+  settings:
+    depguard:
+      rules:
+        forbid-sort-pkg:
+          deny:
+            - pkg: sort
+              desc: Should be replaced with slices package
+    revive:
+      rules:
+        - name: comment-spacings
+        - name: import-shadowing
+    modernize:
+      disable:
+        - omitzero
+        - newexpr
+        # errors.AsType[T] needs Go 1.27 and this module's go directive is 1.26, so
+        # taking this advice would not compile. Re-enable it when the directive moves.
+        - errorsastype
+  exclusions:
+    generated: lax
+    rules:
+      - linters:
+          - lll
+        path: api/*
+      - linters:
+          - dupl
+          - lll
+        path: internal/*
+      - linters:
+          - lll
+        path: cmd/*
+      # Repeated string literals in table-driven test fixtures read clearer
+      # inline than hoisted into named constants.
+      - linters:
+          - goconst
+        path: _test\.go
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
+      # Generated protobuf/connect code and DeepCopy stubs are not hand-edited.
+      - gen/
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$

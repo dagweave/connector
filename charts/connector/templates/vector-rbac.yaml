@@ -1,0 +1,74 @@
+{{- if .Values.features.logs }}
+# =============================================================================
+# Log collection RBAC (feature "logs").
+#
+# The Vector DaemonSet reads pod/namespace/node metadata to enrich each log
+# event (kubernetes_logs source). These permissions are only installed while
+# features.logs is true, so disabling log collection removes Vector's cluster
+# access along with the DaemonSet and its config. This is the per-feature
+# least-privilege model applied to the log collector.
+# =============================================================================
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "connector.fullname" . }}-vector
+  namespace: {{ .Release.Namespace }}
+  labels:
+    helm.sh/chart: {{ include "connector.chart" . }}
+    app.kubernetes.io/name: {{ include "connector.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: log-collector
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/part-of: connector
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "connector.fullname" . }}-vector
+  labels:
+    helm.sh/chart: {{ include "connector.chart" . }}
+    app.kubernetes.io/name: {{ include "connector.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: log-collector
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/part-of: connector
+rules:
+# kubernetes_logs enriches events with pod/namespace/node metadata and discovers
+# which pods are running on this node. Read-only; Vector never mutates anything.
+#
+# This one stays cluster-scoped whatever targetNamespaces says, and the reason
+# differs per resource. nodes and namespaces are cluster-scoped objects, so a Role
+# cannot hold them at all. pods could be namespaced, but kubernetes_logs discovers
+# them through one all-namespaces watch narrowed by a spec.nodeName field selector
+# and offers no way to walk a namespace list instead, so a Role would break log
+# discovery. The one available narrowing is get, which the source never issues.
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  - namespaces
+  - nodes
+  verbs:
+  - list
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "connector.fullname" . }}-vector
+  labels:
+    helm.sh/chart: {{ include "connector.chart" . }}
+    app.kubernetes.io/name: {{ include "connector.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: log-collector
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/part-of: connector
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "connector.fullname" . }}-vector
+subjects:
+- kind: ServiceAccount
+  name: {{ include "connector.fullname" . }}-vector
+  namespace: {{ .Release.Namespace }}
+{{- end }}

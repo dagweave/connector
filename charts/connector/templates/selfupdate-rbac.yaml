@@ -1,0 +1,40 @@
+{{- if .Values.selfUpdate.enabled }}
+# Self-update rewrites the image tag on the connector's own Deployment, so this is
+# a namespaced Role pinned by resourceNames to that one object, never a cluster-wide
+# rule over every Deployment. get and patch are all the code uses: internal/selfupdate
+# reads through the manager's uncached API reader, so no informer starts and no
+# list/watch is needed, which matters because RBAC cannot scope those by name.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "connector.fullname" . }}-self-update
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "connector.labels" . | nindent 4 }}
+rules:
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  resourceNames:
+  - {{ include "connector.fullname" . }}
+  verbs:
+  - get
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "connector.fullname" . }}-self-update
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "connector.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "connector.fullname" . }}-self-update
+subjects:
+- kind: ServiceAccount
+  name: {{ include "connector.serviceAccountName" . }}
+  namespace: {{ .Release.Namespace }}
+{{- end }}

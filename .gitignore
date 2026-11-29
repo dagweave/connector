@@ -1,0 +1,17 @@
+
+.beads/proxieddb/
+
+# Go / kubebuilder build output
+bin/
+cover.out
+*.test
+
+# direnv
+.direnv/
+
+# Written by hack/contract-workspace.sh, naming one machine's dagweave checkout.
+test/contract/go.work
+test/contract/go.work.sum
+
+# git worktrees created by agent isolation
+.claude/worktrees/

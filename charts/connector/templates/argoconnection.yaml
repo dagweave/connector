@@ -1,0 +1,57 @@
+{{- if include "connector.renderArgoConnection" . }}
+{{- $c := .Values.argoConnection }}
+{{- $keys := list "submit" "status" "logs" "artifacts" "artifactUploads" "sources" "runIdentity" "ephemeralNamespaces" }}
+{{- /* A targetNamespaces entry with features of its own gets an ArgoConnection of
+its own, so the connector gates that namespace on what its Role was rendered
+from. The resolver matches on instance and namespace, and exactly one
+connection may serve a namespace, so it leaves the main connection's list. */}}
+{{- $own := list }}
+{{- range $t := include "connector.targets" . | fromJsonArray }}
+{{- if $t.own }}{{ $own = append $own $t }}{{ end }}
+{{- end }}
+{{- $namespaces := $c.namespaces }}
+{{- if $own }}
+{{- if not $c.namespaces }}
+{{- fail "argoConnection.namespaces is empty, which serves every namespace, and a targetNamespaces entry with its own features gets an ArgoConnection of its own. Two connections would then serve that namespace and the connector refuses every run there as ambiguous. List the namespaces argoConnection serves." }}
+{{- end }}
+{{- $namespaces = list }}
+{{- range $ns := $c.namespaces }}
+{{- $split := false }}
+{{- range $t := $own }}{{ if eq $t.name $ns }}{{ $split = true }}{{ end }}{{ end }}
+{{- if not $split }}{{ $namespaces = append $namespaces $ns }}{{ end }}
+{{- end }}
+{{- if not $namespaces }}
+{{- fail "every namespace in argoConnection.namespaces has its own features in targetNamespaces, which leaves the main ArgoConnection nothing to serve. Put one namespace's features in the top-level features map and list it as a plain name." }}
+{{- end }}
+{{- end }}
+{{- $overrides := $c.features | default dict }}
+{{- $features := dict }}
+{{- range $k := $keys }}
+{{- $_ := set $features $k (ternary (index $overrides $k) (index $.Values.features $k) (hasKey $overrides $k)) }}
+{{- end }}
+{{- $spec := merge (dict "argoInstanceID" $c.argoInstanceID "namespaces" $namespaces "features" $features) (deepCopy ($c.extraSpec | default dict)) }}
+apiVersion: connector.dagweave.com/v1alpha1
+kind: ArgoConnection
+metadata:
+  name: {{ $c.name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "connector.labels" . | nindent 4 }}
+spec:
+  {{- toYaml $spec | nindent 2 }}
+{{- range $t := $own }}
+{{- $f := dict }}
+{{- range $k := $keys }}{{ $_ := set $f $k (index $t.features $k) }}{{ end }}
+{{- $spec := merge (dict "argoInstanceID" $c.argoInstanceID "namespaces" (list $t.name) "features" $f) (deepCopy ($c.extraSpec | default dict)) }}
+---
+apiVersion: connector.dagweave.com/v1alpha1
+kind: ArgoConnection
+metadata:
+  name: {{ printf "%s-%s" $c.name $t.name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "connector.labels" $ | nindent 4 }}
+spec:
+  {{- toYaml $spec | nindent 2 }}
+{{- end }}
+{{- end }}

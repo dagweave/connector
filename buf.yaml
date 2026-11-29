@@ -1,0 +1,16 @@
+version: v2
+modules:
+  - path: proto
+lint:
+  use:
+    - STANDARD
+  except:
+    # Our streaming RPCs use domain-named request/response messages
+    # (CommandStreamRequest -> stream Command, stream StatusUpdate ->
+    # ReportStatusAck) that read better than the mechanical <Rpc>Request /
+    # <Rpc>Response names these rules enforce. The messages stay one-per-RPC.
+    - RPC_REQUEST_STANDARD_NAME
+    - RPC_RESPONSE_STANDARD_NAME
+breaking:
+  use:
+    - FILE

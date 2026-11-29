@@ -1,0 +1,58 @@
+{{- /*
+The enrolment Secret is read-only input: the connector gets the token from it and
+never writes there, so a secret tool that owns it (SOPS, External Secrets, Sealed
+Secrets, Argo CD) can reset it to its template without wiping anything. The
+connector keeps its keypair and enrolled id in an identity Secret it creates
+itself, which the chart must not template or a GitOps tool would prune it.
+
+create cannot be pinned by resourceNames, so it covers any Secret name, but only
+in the release namespace, since this is a Role. get and update are pinned to the
+identity Secret. No list or watch, which resourceNames cannot scope either.
+*/ -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "connector.fullname" . }}-enrollment
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "connector.labels" . | nindent 4 }}
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  resourceNames:
+  - {{ include "connector.enrollmentSecretName" . }}
+  verbs:
+  - get
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  resourceNames:
+  - {{ include "connector.identitySecretName" . }}
+  verbs:
+  - get
+  - update
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  verbs:
+  - create
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "connector.fullname" . }}-enrollment
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "connector.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "connector.fullname" . }}-enrollment
+subjects:
+- kind: ServiceAccount
+  name: {{ include "connector.serviceAccountName" . }}
+  namespace: {{ .Release.Namespace }}

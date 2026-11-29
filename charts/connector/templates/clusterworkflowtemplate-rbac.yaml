@@ -1,0 +1,51 @@
+{{- if and .Values.features.submit .Values.features.clusterWorkflowTemplates }}
+# Feature "clusterWorkflowTemplates". A ClusterWorkflowTemplate is not in a
+# namespace, so this cannot be a Role and targetNamespaces cannot move it. That is
+# why it is a separate toggle and not another line in the
+# workloadRules block: those rules follow targetNamespaces into per-namespace
+# Roles, and a Role granting a cluster-scoped resource grants nothing at all. It
+# would render, read as a permission, and never work.
+#
+# So with this on, naming your namespaces does not keep `helm template` free of
+# cluster-scoped rules over Argo objects. Turning it on accepts that trade,
+# which is why it is off by default and why a stock install is unchanged.
+#
+# The verb set is what internal/executor actually calls on this kind and nothing
+# more: get for the pre-flight probe that reports created vs updated, create and
+# patch for the server-side apply (an apply patch on an absent object authorises
+# both), delete for DeleteResource, list for ListResources. No update, because the
+# apply path never issues one. No watch, because the executor works in unstructured
+# objects, which bypass the manager's cache, so nothing here ever starts an informer.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "connector.fullname" . }}-cluster-workflow-templates
+  labels:
+    {{- include "connector.labels" . | nindent 4 }}
+rules:
+- apiGroups:
+  - argoproj.io
+  resources:
+  - clusterworkflowtemplates
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "connector.fullname" . }}-cluster-workflow-templates
+  labels:
+    {{- include "connector.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "connector.fullname" . }}-cluster-workflow-templates
+subjects:
+- kind: ServiceAccount
+  name: {{ include "connector.serviceAccountName" . }}
+  namespace: {{ .Release.Namespace }}
+{{- end }}

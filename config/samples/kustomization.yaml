@@ -1,0 +1,5 @@
+## Append samples of your project ##
+resources:
+- connector_v1alpha1_argoconnection.yaml
+- connector_v1alpha1_connectorconfig.yaml
+# +kubebuilder:scaffold:manifestskustomizesamples

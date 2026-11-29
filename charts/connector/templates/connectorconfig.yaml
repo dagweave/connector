@@ -1,0 +1,36 @@
+{{- if .Values.connectorConfig.create }}
+{{- if not .Values.connectorConfig.dagweaveEndpoint }}
+{{- fail "connectorConfig.dagweaveEndpoint is required when connectorConfig.create is true (set connectorConfig.dagweaveEndpoint or connectorConfig.create=false)" }}
+{{- end }}
+apiVersion: connector.dagweave.com/v1alpha1
+kind: ConnectorConfig
+metadata:
+  # Cluster-scoped singleton; no namespace.
+  name: {{ .Values.connectorConfig.name }}
+  labels:
+    {{- include "connector.labels" . | nindent 4 }}
+spec:
+  dagweaveEndpoint: {{ .Values.connectorConfig.dagweaveEndpoint | quote }}
+  enrollmentSecretRef:
+    name: {{ include "connector.enrollmentSecretName" . }}
+    namespace: {{ .Release.Namespace }}
+  defaultFeatures:
+    {{- $df := .Values.connectorConfig.defaultFeatures }}
+    submit: {{ if hasKey $df "submit" }}{{ $df.submit }}{{ else }}{{ .Values.features.submit }}{{ end }}
+    status: {{ if hasKey $df "status" }}{{ $df.status }}{{ else }}{{ .Values.features.status }}{{ end }}
+    logs: {{ if hasKey $df "logs" }}{{ $df.logs }}{{ else }}{{ .Values.features.logs }}{{ end }}
+    artifacts: {{ if hasKey $df "artifacts" }}{{ $df.artifacts }}{{ else }}{{ .Values.features.artifacts }}{{ end }}
+    artifactUploads: {{ if hasKey $df "artifactUploads" }}{{ $df.artifactUploads }}{{ else }}{{ .Values.features.artifactUploads }}{{ end }}
+    sources: {{ if hasKey $df "sources" }}{{ $df.sources }}{{ else }}{{ .Values.features.sources }}{{ end }}
+    runIdentity: {{ if hasKey $df "runIdentity" }}{{ $df.runIdentity }}{{ else }}{{ .Values.features.runIdentity }}{{ end }}
+    ephemeralNamespaces: {{ if hasKey $df "ephemeralNamespaces" }}{{ $df.ephemeralNamespaces }}{{ else }}{{ .Values.features.ephemeralNamespaces }}{{ end }}
+  selfUpdate:
+    enabled: {{ .Values.selfUpdate.enabled }}
+{{- if .Values.runIdentity.templates }}
+  # The same list clusterrole.yaml renders the union of, so the menu the connector
+  # composes from and the permissions it holds can never drift apart.
+  runIdentity:
+    templates:
+      {{- toYaml .Values.runIdentity.templates | nindent 6 }}
+{{- end }}
+{{- end }}

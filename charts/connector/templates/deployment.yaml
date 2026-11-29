@@ -1,0 +1,272 @@
+{{- if .Values.deployment.enabled }}
+{{- if and (not .Values.leaderElection.enabled) (gt (int .Values.replicaCount) 1) }}
+{{- fail "leaderElection.enabled is false but replicaCount is above 1. controller-runtime treats leader election being off as every replica having won it, so both pods run the whole elected set: two channel Runners holding a session under one enrolled identity, two controllers writing the same ConnectorConfig and ArgoConnection statuses, and two run-identity sweeps adopting and reaping the same objects. Set replicaCount to 1 to run without leader election, or leave leader election on and keep the standby." }}
+{{- end }}
+{{- if and .Values.podAntiAffinity.enabled (not (has .Values.podAntiAffinity.type (list "soft" "hard"))) }}
+{{- fail (printf "podAntiAffinity.type must be soft or hard, got %q. The block below picks required scheduling on the exact string \"hard\" and preferred on everything else, so \"Hard\" and \"required\" both render a scheduler hint. Somebody who meant that two replicas must never share a node would find out when a node took both and the connector went down with it." .Values.podAntiAffinity.type) }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "connector.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "connector.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "connector.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        kubectl.kubernetes.io/default-container: manager
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "connector.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "connector.serviceAccountName" . }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.topologySpreadConstraints.enabled }}
+      topologySpreadConstraints:
+        {{- if .Values.topologySpreadConstraints.zone }}
+        - maxSkew: {{ .Values.topologySpreadConstraints.maxSkew }}
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: {{ .Values.topologySpreadConstraints.whenUnsatisfiable }}
+          labelSelector:
+            matchLabels:
+              {{- include "connector.selectorLabels" . | nindent 14 }}
+        {{- end }}
+        {{- if .Values.topologySpreadConstraints.hostname }}
+        - maxSkew: {{ .Values.topologySpreadConstraints.maxSkew }}
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: {{ .Values.topologySpreadConstraints.whenUnsatisfiable }}
+          labelSelector:
+            matchLabels:
+              {{- include "connector.selectorLabels" . | nindent 14 }}
+        {{- end }}
+      {{- end }}
+      {{- if or .Values.podAntiAffinity.enabled .Values.affinity }}
+      affinity:
+        {{- if .Values.podAntiAffinity.enabled }}
+        podAntiAffinity:
+          {{- if eq .Values.podAntiAffinity.type "hard" }}
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: {{ .Values.podAntiAffinity.topologyKey }}
+              labelSelector:
+                matchLabels:
+                  {{- include "connector.selectorLabels" . | nindent 18 }}
+          {{- else }}
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: {{ .Values.podAntiAffinity.topologyKey }}
+                labelSelector:
+                  matchLabels:
+                    {{- include "connector.selectorLabels" . | nindent 20 }}
+          {{- end }}
+        {{- end }}
+        {{- with .Values.affinity }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- end }}
+      containers:
+        - name: manager
+          image: "{{ .Values.image.repository }}{{ if .Values.image.digest }}@{{ .Values.image.digest }}{{ else }}:{{ .Values.image.tag | default .Chart.AppVersion | required "image.tag is empty and this chart carries no appVersion, so nothing here names a build. A release stamps appVersion at package time (helm package --app-version) and a checkout has no build to stamp, so the chart refuses rather than resolve to whatever the registry is calling latest today. Install the published chart from oci://ghcr.io/dagweave/oss/connector, or pass --set image.tag= or --set image.digest= to say which build you mean." }}{{ end }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /manager
+          args:
+            {{- if .Values.leaderElection.enabled }}
+            - --leader-elect
+            {{- end }}
+            - --health-probe-bind-address=:{{ .Values.probes.port }}
+            - --identity-secret={{ include "connector.identitySecretName" . }}
+            {{- with include "connector.targetNames" . | fromJsonArray }}
+            # Keeps the Argo informers inside the namespaces the Roles cover; a
+            # cluster-wide watch would be denied.
+            - --target-namespaces={{ join "," . }}
+            {{- end }}
+            {{- if .Values.runIdentity.templates }}
+            # The only serviceaccounts grant is the per-namespace RoleBinding below, so the sweep lists there or nowhere.
+            - --run-identity-namespaces={{ join "," .Values.runIdentity.namespaces }}
+            {{- end }}
+            {{- if .Values.metrics.enabled }}
+            - --metrics-bind-address=:{{ .Values.metrics.port }}
+            - --metrics-secure={{ .Values.metrics.secure }}
+            {{- else }}
+            - --metrics-bind-address=0
+            {{- end }}
+            {{- if .Values.otlpReceiver.enabled }}
+            # In-cluster listener for Argo's spans. ClusterIP only; see the
+            # Service in otlp-receiver.yaml.
+            - --otlp-bind-address=:{{ .Values.otlpReceiver.port }}
+            {{- end }}
+            {{- if .Values.logForwarder.enabled }}
+            # In-cluster listener for Vector's batches, forwarded to dagweave
+            # under this connector's own assertion. ClusterIP only; see the
+            # Service in log-forwarder.yaml.
+            - --log-forward-bind-address=:{{ .Values.logForwarder.port }}
+            {{- end }}
+            {{- if .Values.enableHTTP2 }}
+            - --enable-http2
+            {{- end }}
+            - --zap-log-level={{ .Values.logLevel }}
+            - --zap-encoder={{ .Values.logFormat }}
+            {{- with .Values.extraArgs }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          env:
+            {{- if dig "limits" "memory" "" .Values.resources }}
+            # The container's memory limit in bytes. The manager sets its Go soft memory limit to 80% of it, so the collector works harder before the kernel kills the pod. GOMEMLIMIT set by hand wins.
+            - name: MEMORY_LIMIT
+              valueFrom:
+                resourceFieldRef:
+                  containerName: manager
+                  resource: limits.memory
+            {{- end }}
+            # POD_NAME labels the log tail dagweave reads, so a reader knows which replica answered.
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- if or .Values.selfUpdate.enabled .Values.features.sources }}
+            # POD_NAMESPACE (downward API) is needed whenever either self-update
+            # (which patches this Deployment) or source reads (features.sources,
+            # which resolve the data-source Secret in this namespace) is enabled.
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            {{- end }}
+            {{- if and .Values.features.logs .Values.logs.sink.loki.dagweaveHosted }}
+            # An env var and not a flag, so an older image pinned under this chart ignores it and still starts.
+            - name: ADOPTED_RUN_LOGS
+              value: "true"
+            {{- end }}
+            {{- if .Values.argoServer.url }}
+            # The workflow archive is only served by argo-server, so the connector reads it there. They are env vars and not flags, so an older image pinned under this chart ignores them.
+            - name: ARGO_SERVER_URL
+              value: {{ .Values.argoServer.url | quote }}
+            {{- if .Values.argoServer.caSecret.name }}
+            - name: ARGO_SERVER_CA_FILE
+              value: /etc/argo-server-ca/{{ .Values.argoServer.caSecret.key }}
+            {{- end }}
+            {{- if .Values.argoServer.tokenSecret.name }}
+            - name: ARGO_SERVER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.argoServer.tokenSecret.name }}
+                  key: {{ .Values.argoServer.tokenSecret.key }}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.selfUpdate.enabled }}
+            # DEPLOYMENT_NAME is this Deployment's name, so self-update can find
+            # and patch itself.
+            - name: DEPLOYMENT_NAME
+              value: {{ include "connector.fullname" . }}
+            {{- end }}
+            {{- /* SSL_CERT_DIR and not SSL_CERT_FILE: the FILE form replaces the
+            public roots, so a private CA would cost the connector every other
+            certificate it trusts. The DIR form takes a list, and Go reads every
+            parseable file in each one. */}}
+            {{- if .Values.dagweaveCA.secretName }}
+            - name: SSL_CERT_DIR
+              value: /etc/dagweave-ca:/etc/ssl/certs
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- if or .Values.dagweaveCA.secretName (and .Values.argoServer.url .Values.argoServer.caSecret.name) }}
+          volumeMounts:
+            {{- if .Values.dagweaveCA.secretName }}
+            - name: dagweave-ca
+              mountPath: /etc/dagweave-ca
+              readOnly: true
+            {{- end }}
+            {{- if and .Values.argoServer.url .Values.argoServer.caSecret.name }}
+            - name: argo-server-ca
+              mountPath: /etc/argo-server-ca
+              readOnly: true
+            {{- end }}
+          {{- end }}
+          ports:
+            - name: health
+              containerPort: {{ .Values.probes.port }}
+              protocol: TCP
+            {{- if .Values.metrics.enabled }}
+            - name: https
+              containerPort: {{ .Values.metrics.port }}
+              protocol: TCP
+            {{- end }}
+            {{- if .Values.otlpReceiver.enabled }}
+            - name: otlp
+              containerPort: {{ .Values.otlpReceiver.port }}
+              protocol: TCP
+            {{- end }}
+            {{- if .Values.logForwarder.enabled }}
+            - name: logfwd
+              containerPort: {{ .Values.logForwarder.port }}
+              protocol: TCP
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: {{ .Values.probes.liveness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.liveness.periodSeconds }}
+            timeoutSeconds: {{ .Values.probes.liveness.timeoutSeconds }}
+            failureThreshold: {{ .Values.probes.liveness.failureThreshold }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            initialDelaySeconds: {{ .Values.probes.readiness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.readiness.periodSeconds }}
+            timeoutSeconds: {{ .Values.probes.readiness.timeoutSeconds }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      {{- if or .Values.dagweaveCA.secretName (and .Values.argoServer.url .Values.argoServer.caSecret.name) }}
+      volumes:
+        {{- if .Values.dagweaveCA.secretName }}
+        - name: dagweave-ca
+          secret:
+            secretName: {{ .Values.dagweaveCA.secretName }}
+            items:
+              - key: {{ .Values.dagweaveCA.key }}
+                path: {{ .Values.dagweaveCA.key }}
+        {{- end }}
+        {{- if and .Values.argoServer.url .Values.argoServer.caSecret.name }}
+        - name: argo-server-ca
+          secret:
+            secretName: {{ .Values.argoServer.caSecret.name }}
+            items:
+              - key: {{ .Values.argoServer.caSecret.key }}
+                path: {{ .Values.argoServer.caSecret.key }}
+        {{- end }}
+      {{- end }}
+{{- end }}

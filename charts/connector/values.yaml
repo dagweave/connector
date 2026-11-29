@@ -1,0 +1,751 @@
+# Default values for the dagweave connector chart.
+# This chart ships high-availability defaults.
+
+# -- Number of controller-manager replicas. HA default is 2. Only the elected
+# leader actively reconciles (leader election is enabled below); the standby
+# takes over on failure. Do not set to 1 in production.
+replicaCount: 2
+
+# -- false renders everything but the Deployment and its PodDisruptionBudget. The dagweave
+# chart sets it when the connector runs inside the dagweave server: the server pod runs as
+# this chart's ServiceAccount and carries its selector labels, so the RBAC, the
+# ConnectorConfig, Vector and the forwarder Services here serve that pod instead.
+deployment:
+  enabled: true
+  # -- The labels of the pod that runs the connector when enabled is false. The forwarder
+  # and OTLP Services select it, with this release's instance label added. The metrics
+  # Service is left out, since that pod serves no connector metrics.
+  podSelector: {}
+
+image:
+  # -- Controller-manager image repository.
+  repository: ghcr.io/dagweave/oss/connector
+  # -- Image tag. Empty falls through to the chart appVersion, which only a published chart carries: CI stamps it to the immutable version tag built from the same commit, so that install pins one build. A chart rendered from a checkout has no appVersion to fall through to and refuses to render until you name a tag or a digest here, which is the difference between installing a build and installing whatever moved last.
+  tag: ""
+  # -- Pin the image by digest (sha256:...). Wins over tag when set, and stops self-update dead: the connector refuses to move an image pinned this way, so the pin is final until you change it here. The image is multi-arch, so pin the digest of the index: it is the one on the Name line of `docker buildx imagetools inspect ghcr.io/dagweave/oss/connector:<tag>`. The per-architecture digests listed under it are one platform each, and a pod pinned to one of those will not run on a node of any other.
+  digest: ""
+  # -- Image pull policy. Always so a node restart re-pulls from the registry
+  # instead of stalling on a locally-loaded image that was lost (a lost
+  # connector:local image caused a multi-day ImagePullBackOff outage).
+  pullPolicy: Always
+
+# -- Image pull secrets, for a mirror that needs credentials. The released image is
+# public and needs none.
+imagePullSecrets: []
+
+# -- Override the chart name.
+nameOverride: ""
+# -- Override the fully-qualified release name.
+fullnameOverride: ""
+
+serviceAccount:
+  # -- Create a dedicated ServiceAccount for the connector.
+  create: true
+  # -- Name to use. Generated from the release name when empty.
+  name: ""
+  # -- Annotations to add to the ServiceAccount (e.g. IRSA / Workload Identity).
+  annotations: {}
+
+# ---------------------------------------------------------------------------
+# High availability
+# ---------------------------------------------------------------------------
+
+# -- Leader election. The manager runs active/standby: keep this enabled so the
+# extra replica is a hot standby and not a second active reconciler.
+leaderElection:
+  enabled: true
+
+podDisruptionBudget:
+  # -- Install a PodDisruptionBudget so voluntary disruptions (node drains,
+  # upgrades) never take down all replicas at once.
+  enabled: true
+  # -- At most one replica may be unavailable during a voluntary disruption.
+  # Set either maxUnavailable or minAvailable, not both.
+  maxUnavailable: 1
+  # -- Alternative to maxUnavailable. Leave null to use maxUnavailable.
+  minAvailable: null
+
+# -- Spread replicas across failure domains. Defaults cover both zone and node
+# so a single node or zone loss cannot take out every replica. whenUnsatisfiable
+# is ScheduleAnyway by default so small/single-zone clusters still schedule.
+topologySpreadConstraints:
+  enabled: true
+  # -- whenUnsatisfiable for the generated constraints (ScheduleAnyway or
+  # DoNotSchedule). ScheduleAnyway keeps the constraint a preference.
+  whenUnsatisfiable: ScheduleAnyway
+  # -- maxSkew for the generated constraints.
+  maxSkew: 1
+  # -- Spread across zones (topology.kubernetes.io/zone).
+  zone: true
+  # -- Spread across nodes (kubernetes.io/hostname).
+  hostname: true
+
+# -- Soft pod anti-affinity that prefers scheduling replicas onto different
+# nodes. Complements topologySpreadConstraints. Set to false to disable.
+podAntiAffinity:
+  enabled: true
+  # -- "soft" (preferredDuringScheduling) or "hard" (requiredDuringScheduling).
+  # Keep "soft" so a single-node cluster can still schedule both replicas.
+  type: soft
+  # -- topologyKey to spread across.
+  topologyKey: kubernetes.io/hostname
+
+# -- Extra affinity rules merged with the generated podAntiAffinity. Anything
+# you set here wins for the affinity keys it defines.
+affinity: {}
+# -- Node selector for the controller pods.
+nodeSelector: {}
+# -- Tolerations for the controller pods.
+tolerations: []
+# -- Priority class for the controller pods (e.g. system-cluster-critical).
+priorityClassName: ""
+# -- Grace period before force-killing a terminating pod.
+terminationGracePeriodSeconds: 10
+
+# ---------------------------------------------------------------------------
+# Namespace scoping
+# ---------------------------------------------------------------------------
+
+# -- Namespaces the connector serves. List them and every feature rule below
+# becomes a Role plus RoleBinding in each one, and the manager pins its Argo
+# watches to the same list, so a workflow anywhere else is invisible to it. What
+# is left at cluster scope: the connector's own two CRDs, the metrics-auth pair,
+# and Vector's node-level read.
+#
+# Leave this empty and those same rules go cluster-wide instead. On the defaults
+# that is secrets get, pod read in every namespace, and create and
+# delete on Argo workflows anywhere. Fine on a cluster dedicated to Argo,
+# and it is the only setting that picks up a namespace made after install without
+# a helm upgrade. Choose it knowingly.
+#
+# The cost of naming them is that the list is fixed at install time, and the
+# namespaces have to exist before you install: helm writes a Role into each one.
+# A namespace made after install is served once you add it here and upgrade. That rules
+# out features.ephemeralNamespaces entirely, and the chart refuses the pair.
+# runIdentity.namespaces carries the same limit for the same reason, and the two
+# lists should usually agree.
+#
+# An entry can also carry features of its own, for a namespace that should get
+# less than the rest. A plain name takes the top-level features map below. An
+# entry with a features map takes that map, and any key it leaves out comes from
+# the top-level one. Its Role holds only the rules those features need, and a
+# namespace whose features grant nothing gets no Role. Only submit, status, logs,
+# artifacts and artifactUploads can be set per namespace, and logs can only be
+# turned off there, because Vector is one DaemonSet for the whole cluster.
+#
+#   targetNamespaces:
+#     - argo
+#     - name: reporting
+#       features: {status: true, submit: false, logs: false, artifacts: false}
+#
+# That lets the connector submit and read artifacts in argo and only watch runs
+# in reporting. The chart also renders a second ArgoConnection, default-reporting,
+# serving reporting alone with those features, and takes reporting out of
+# argoConnection.namespaces, so the connector refuses a submit to reporting itself
+# instead of failing on RBAC. See argoConnection below.
+targetNamespaces: []
+
+# ---------------------------------------------------------------------------
+# Feature gating (least privilege)
+# ---------------------------------------------------------------------------
+# Each feature maps to a block of rules, placed by targetNamespaces above. A
+# disabled feature does not get its RBAC installed, so dagweave cannot exercise a
+# capability you turned off. The connector's own-CRD and leader-election
+# permissions are always present regardless of these toggles.
+features:
+  # -- submit: create/update/delete Argo Workflow, WorkflowTemplate and
+  # CronWorkflow resources in the target namespaces. Submit in a namespace means
+  # read access to every Secret in it. A Workflow's pod can mount any Secret in
+  # its namespace through secretKeyRef or a secret volume, and the Argo controller
+  # creates that pod, so whoever can create a Workflow there can read the Secret
+  # through it. The connector's own secrets rule has nothing to do with it. To see
+  # runs in a namespace without that, give it status and leave submit off with a
+  # per-namespace entry in targetNamespaces above.
+  submit: true
+  # -- status: read workflow state and the DB-offload ConfigMap. Grants core pods read, which is how a workflow's pods are joined to its nodes for per-node requests, limits and start times; no pods/log, because nothing in the connector reads one. The heartbeat's Argo version scan reads the same grant and is not itself gated, so turning this off also stops the version being reported.
+  status: true
+  # -- logs: ship workflow pod logs to your sink via the Vector DaemonSet. Grants nothing to the manager: Vector discovers pods under its own ClusterRole, and the LogRefs that point dagweave at your sink ride on status updates, so this feature reports nothing with status off.
+  logs: true
+  # -- artifacts: fetch your artifact-repo and DB-offload credential Secrets by name. Grants secrets get, with no list and no watch, so the connector can never enumerate Secrets. In any namespace while targetNamespaces is empty, in the listed ones otherwise. Read-only: the connector presigns GET URLs and never puts an object anywhere. That is artifactUploads below.
+  artifacts: true
+  # -- artifactUploads: let dagweave put a file somebody attached to a run into your artifact bucket, under uploads/{namespace}/{uuid}/{filename}, so a workflow can read it as an input artifact. Off. This is separate from artifacts: turning that one on lets dagweave read your bucket, which says nothing about spending a write credential in it on bytes a user uploaded. The Kubernetes grant it adds is the same secrets get artifacts uses, because the permission that matters is not in Kubernetes at all: the credential in your artifactRepoRef Secret needs PutObject on uploads/*, and until it does the store refuses every upload and the connector reports that refusal back. Read docs/security.md before turning this on.
+  artifactUploads: false
+  # -- sources: read test-run data-source Secrets (labeled sources.connector.dagweave.io/id) to answer ListSourceItems/GetSourceItem. Grants secrets list via a namespaced Role in the release namespace, never a ClusterRole.
+  sources: false
+  # -- runIdentity: build the ServiceAccount, Role and RoleBinding a run executes as, composed only from runIdentity.templates below. Off, and inert while that list is empty. Read runIdentity's comment before turning this on: it widens what the connector can do permanently, not just during a run.
+  runIdentity: false
+  # -- ephemeralNamespaces: let dagweave ask for a namespace per group or per run, and delete it afterwards. Off. One of the two grants targetNamespaces cannot move out of cluster scope: namespaces are not in a namespace, so create and delete cannot be scoped to one, and create cannot be narrowed by resourceNames either. What bounds it is spec.ephemeralNamespacePrefix on your ArgoConnection, which the connector refuses to create outside of. Read ephemeralNamespaces' comment below before turning this on.
+  ephemeralNamespaces: false
+  # -- clusterWorkflowTemplates: deploy ClusterWorkflowTemplates, the cluster-scoped kind behind the Inspector's "Cluster-scoped template" checkbox. Off, and needs submit on to do anything. The other grant targetNamespaces cannot move: the objects are not in a namespace, so no Role can hold these verbs. So naming your namespaces does not guarantee "no cluster-scoped rule over Argo objects" once this is on. Grants get/list/create/patch/delete on clusterworkflowtemplates only, with no watch. list is what lets the Resources page show them.
+  clusterWorkflowTemplates: false
+
+# ---------------------------------------------------------------------------
+# Run identity (off by default, and read this before turning it on)
+# ---------------------------------------------------------------------------
+# Kubernetes will not let a subject create a Role granting permissions it does
+# not hold itself, and granting the connector the `escalate` verb instead would
+# hand it a cluster-takeover primitive. So the connector holds the union of every
+# template below, in every namespace below, for as long as they are configured.
+# Not just while a run is live: permanently.
+#
+# That is the whole cost of the feature, and it is why templates ships empty: a
+# stock install's permission footprint does not move at all. What you write here
+# is the ceiling on what any dagweave user can ever be granted, so run
+# `helm template` and read the generated ClusterRole before you install.
+#
+# One thing the rendered union will not match: a rule whose resourceNames contain
+# a ${parameter} is emitted into the union without resourceNames, because the
+# connector has to hold the permission for whatever value someone picks. A
+# template that reads "get the ConfigMap you name" costs the connector "get any
+# ConfigMap in these namespaces". The diff shows you that; the template does not.
+runIdentity:
+  # -- Namespaces the union Role is bound into, one RoleBinding each. Never a
+  # ClusterRoleBinding: the union exists only where you said workflows may run.
+  # Required when templates is non-empty, and it should match the spec.namespaces
+  # of the ArgoConnections you serve. It is also the whole list the connector's
+  # repair-and-reap sweep looks in, passed to it as --run-identity-namespaces,
+  # because a ServiceAccount list with no namespace is cluster-scoped and no
+  # binding here grants that. An identity left in a namespace you later remove
+  # from this list is never collected.
+  namespaces: []
+  # -- The permission menu. Each entry is one thing a dagweave user may pick from
+  # a form: an id, a label, the parameters the form asks for, and the PolicyRules
+  # it renders to. ${name} in a rule substitutes the parameter of that name.
+  # Empty means run identity is inert however features.runIdentity is set.
+  #
+  # resourceNames only restricts get, update, patch and delete. Kubernetes matches
+  # nothing for list and watch, so a rule pairing them is refused at load instead
+  # of silently granting nothing.
+  templates: []
+  #  - id: read-named-configmaps
+  #    label: Read one ConfigMap
+  #    params:
+  #      - name: configMapName
+  #        label: ConfigMap name
+  #        required: true
+  #    rules:
+  #      - apiGroups: [""]
+  #        resources: ["configmaps"]
+  #        resourceNames: ["${configMapName}"]
+  #        verbs: ["get"]
+
+# ---------------------------------------------------------------------------
+# Ephemeral namespaces (off by default; read this before turning it on)
+# ---------------------------------------------------------------------------
+# features.ephemeralNamespaces above is the whole switch, and it installs a
+# ClusterRole holding create, delete, get and list on namespaces, bound
+# cluster-wide. Nothing narrower exists. A namespace is not in a namespace, so no
+# Role can hold these verbs, and create cannot be narrowed by resourceNames either,
+# because the object has no name yet when the check runs.
+#
+# The bound that does exist is not in this file. Set spec.ephemeralNamespacePrefix
+# on each ArgoConnection you want this for. The connector creates names only under
+# that prefix, and deletes only namespaces carrying the dagweave.io/owner label it
+# writes itself. Leave the prefix empty and nothing is ever created, whatever this
+# toggle says.
+#
+# Deleting one of these takes everything inside it: pods, volumes, ConfigMaps, the
+# lot. That is the feature, and it is also why the delete refuses a namespace it
+# cannot prove it created.
+#
+# It does not combine with run identity in a namespace you did not list. The union
+# Role is bound per namespace in runIdentity.namespaces, and a name generated per
+# run can never be in that list, so the API server refuses the Role. A per-group
+# namespace has a name you can predict and list. A per-run one does not.
+#
+# It does not combine with targetNamespaces at all, and the chart refuses the
+# pair. helm cannot write a Role into a namespace
+# that does not exist yet, so there is nothing to widen later; the manager's Argo
+# watches would not cover the new namespace either; and the reaper's check for a
+# still-running workflow would error and skip the delete, leaking the namespace it
+# was supposed to reap. Leave targetNamespaces empty to use this feature.
+#
+# The rest is configured on the ArgoConnection,
+# next to the namespaces it is about.
+
+# ---------------------------------------------------------------------------
+# Log collection (Vector DaemonSet)
+# ---------------------------------------------------------------------------
+# features.logs is the master switch. When it is false the Vector DaemonSet, its
+# ConfigMap and its RBAC (ServiceAccount + ClusterRole/Binding) are all absent.
+#
+# Vector runs one pod per node, tails only Argo Workflows pod logs from
+# /var/log/pods, attaches workflow/namespace/node metadata, and ships them to a
+# sink you own. Raw log bytes go straight to your sink and not through dagweave;
+# the connector reports LogRefs that point at that sink.
+logs:
+  vector:
+    image:
+      # -- Vector image repository.
+      repository: timberio/vector
+      # -- Vector image tag. Pinned for reproducibility; bump it with care.
+      tag: 0.62.0-distroless-libc
+      # -- Pin Vector by digest (sha256:...). Wins over tag when set; a tag is immutable only by upstream convention.
+      digest: ""
+      # -- Image pull policy.
+      pullPolicy: IfNotPresent
+    # -- Resource requests/limits for the Vector container. Log throughput
+    # scales with workflow volume on the node; tune for your workloads.
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
+
+  # -- Run Vector as root (uid 0). Reading /var/log/pods and the container-runtime
+  # log files usually requires root because those files are root-owned. Set to
+  # false only if your nodes make pod logs readable by a non-root user; Vector
+  # then runs with runAsNonRoot: true.
+  runAsRoot: true
+
+  # -- Tolerations for the DaemonSet. Tolerates every taint by default, because Argo shops routinely run workflows on tainted node pools (dedicated workflow nodes, GPU nodes) and those are exactly the logs you want. Control-plane nodes are excluded separately, via logs.excludeNodeLabels, since tolerations only ever add nodes and cannot carve one out.
+  tolerations:
+    - operator: Exists
+
+  # -- Node labels that keep Vector off a node. A node carrying any of these gets no Vector pod, which is how a root log collector stays off control-plane nodes while still tolerating every worker taint above. Rendered as a required nodeAffinity with operator DoesNotExist. The legacy master label is listed for clusters older than 1.25, where it is the only one kubeadm sets. Set to [] to collect control-plane logs too. On a cluster where no node would survive this list, a single-node k3d or kind being the usual case, the chart drops the rule so that Vector still schedules; otherwise the DaemonSet that would report healthy at DESIRED 0 and collect nothing. The check reads the cluster, so it does not apply under helm template or a client dry-run, where the rule always renders.
+  excludeNodeLabels:
+    - node-role.kubernetes.io/control-plane
+    - node-role.kubernetes.io/master
+
+  # -- Node selector for the DaemonSet (empty = all nodes).
+  nodeSelector: {}
+  # -- Extra annotations for the Vector pods.
+  podAnnotations: {}
+  # -- Extra labels for the Vector pods.
+  podLabels: {}
+  # -- Extra environment variables for the Vector container (e.g. extra sink
+  # credentials or a CONNECTOR_CLUSTER_ID tag).
+  extraEnv: []
+
+  # -- Kubernetes label selector used to filter the kubernetes_logs source down
+  # to Argo workflow pods. This is an existence selector: every pod Argo creates
+  # for a Workflow carries this label, and so does any other pod that sets it,
+  # so it narrows what Vector tails and does not prove where a log line came
+  # from. Bound the namespaces as well with targetNamespaces, which the source
+  # follows; without it a labelled pod anywhere in the cluster spends your log
+  # allowance.
+  argoPodLabelSelector: "workflows.argoproj.io/workflow"
+
+  # -- Namespaces whose Argo pods that dagweave did not start are shipped in
+  # hosted mode, for an install that applies its own ArgoConnection
+  # (argoConnection.create=false) and so gives the chart nothing to read them
+  # from. Empty ships every adopted pod the source reads. Ignored when
+  # the chart renders an ArgoConnection, whose namespaces decide instead.
+  adoptedNamespaces: []
+
+  # Where Vector ships the enriched log events.
+  sink:
+    # -- Sink type: one of console | s3 | loki | http. Default "console" is for
+    # dev (prints JSON to stdout). Use a durable backend you own in prod.
+    type: console
+
+    # S3-compatible object store (Vector aws_s3 sink). Example:
+    #   type: s3
+    #   s3:
+    #     bucket: my-argo-logs
+    #     region: us-east-1
+    #     keyPrefix: argo-workflow-logs/
+    #     compression: gzip
+    #     auth:
+    #       secretName: vector-s3-credentials   # keys: AWS_ACCESS_KEY_ID,
+    #                                            #       AWS_SECRET_ACCESS_KEY
+    s3:
+      # -- Target bucket.
+      bucket: ""
+      # -- Bucket region.
+      region: ""
+      # -- Key prefix for written objects.
+      keyPrefix: "argo-workflow-logs/"
+      # -- Object compression (gzip, zstd, none).
+      compression: gzip
+      auth:
+        # -- Secret whose keys are injected as env vars for S3 auth (e.g.
+        # AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY). Leave empty to use an
+        # IRSA / node instance role instead.
+        secretName: ""
+
+    # Grafana Loki (Vector loki sink).
+    loki:
+      # -- Loki push endpoint, e.g. http://loki.monitoring:3100. Refused when
+      # dagweaveHosted is true: hosted mode addresses the forwarder Service and
+      # reads nothing from here.
+      endpoint: ""
+      # -- dagweave-hosted mode. Off by default: the loki sink stays
+      # yours and keeps the workflow/namespace/node stream labels. Set true only
+      # for dagweave-hosted log storage, which needs dagweave's own label shape.
+      # When true the Vector config instead keys on the dagweave pod labels
+      # (dagweave.io/workflow-id, dagweave.io/owner-id), ships to the connector's
+      # log forwarder Service and not to any Loki you name, and uses the
+      # {workflow,argo_workflow,namespace,node,container} stream labels with a
+      # text codec. It also ships Argo pods dagweave did not start
+      # (a CronWorkflow, argo submit, Argo CD) in the namespaces the rendered
+      # ArgoConnection serves, so those runs show logs too and their bytes count
+      # toward the log allowance. No tenant_id is written: dagweave takes the team from
+      # the connector's signed assertion and ignores one in the request.
+      # Requires sink.type=loki and logForwarder.enabled=true, and refuses to
+      # render while endpoint above is set.
+      dagweaveHosted: false
+
+    # Generic HTTP sink (Vector http sink). POSTs newline JSON.
+    http:
+      # -- Target URI, e.g. https://logs.example.com/ingest.
+      uri: ""
+
+# ---------------------------------------------------------------------------
+# Log forwarder (off by default; how hosted logs reach dagweave)
+# ---------------------------------------------------------------------------
+# Only for dagweave-hosted log storage. Every other sink writes to a backend you
+# own and none of this applies.
+#
+# Vector cannot sign the assertion dagweave's log ingest demands: it has no such
+# sink and never will, and the signing key belongs to the connector. So the
+# connector runs a small listener that Vector's loki sink pushes to, mints a
+# fresh Ed25519 assertion per batch under its enrolled identity, and forwards the
+# batch to POST /api/logs/push on your dagweave endpoint. dagweave verifies the
+# signature, reads your team off the connector row it just authenticated, and
+# writes to that team's logs. Nothing in the path takes a team anyone named, so no
+# cluster can write logs it cannot prove are its own.
+#
+# Turning this on does not by itself ship anything. Vector still has to be
+# pointed at it, which is one value: logs.sink.type=loki with
+# logs.sink.loki.dagweaveHosted=true. Hosted mode fills in this Service's own
+# address, so no endpoint is typed by hand and none is accepted. dagweave's own
+# address comes from connectorConfig.dagweaveEndpoint. There is no second
+# credential to manage, because the assertion is minted from the key enrolment
+# already bound and expires by itself.
+#
+# What it costs you in exposure: a second connector port, and the same shape as
+# the OTLP receiver below. It is a ClusterIP with no Ingress, so nothing outside
+# the cluster can reach it and dagweave still cannot dial in. Inside the cluster,
+# any pod that can route to the Service can post a batch, and what that achieves
+# is junk log lines in your own logs and bytes on your own log bill. It cannot
+# reach another team's logs: the team comes from an assertion only the
+# connector can sign, so nothing a caller sends here changes where bytes land.
+logForwarder:
+  # -- Run the in-cluster log forwarder. Off by default. Requires features.logs,
+  # since the Vector DaemonSet that pushes to it is what that feature installs.
+  enabled: false
+  # -- Port for the forwarder listener, and the port of the Service in front of
+  # it. Vector's loki sink appends /loki/api/v1/push to the endpoint, which is
+  # the path served here, so the sink needs no other change.
+  port: 8082
+
+# ---------------------------------------------------------------------------
+# Pod label guard (off by default; needs Kubernetes 1.30)
+# ---------------------------------------------------------------------------
+# dagweave puts dagweave.io/workflow-id and dagweave.io/owner-id into the
+# podMetadata of every run manifest it submits, and the Argo workflow-controller
+# copies them onto the pods it creates for that run. In dagweave-hosted log mode
+# Vector reads them off the pod and they become the Loki stream that run's logs
+# are read back from. Nothing further down corroborates them: the connector's
+# forwarder relays a batch without parsing it and dagweave's ingest does the
+# same. So the label on the pod is the whole claim.
+#
+# Another cluster cannot reach your logs whatever it labels, because dagweave
+# takes the team from the connector's signed assertion and ignores any the
+# request names. What is left is inside your own logs: a pod here that stamps
+# these labels puts its own stdout into whichever of your runs it names. Anyone
+# who can create a pod in this cluster can do that, which is a perimeter you
+# already own, and that is why this ships off.
+#
+# On, it installs a ValidatingAdmissionPolicy and a binding that reject a pod
+# CREATE or UPDATE adding or changing either label unless the request comes from
+# a ServiceAccount you name below. A pod without those labels never meets the
+# policy, and neither does a change that leaves them as they were.
+#
+# It follows targetNamespaces: named, and the binding is scoped to those, which
+# is also the only place Vector tails; empty, and it covers every namespace, the
+# same reach Vector has then.
+podLabelGuard:
+  # -- Install the policy. Off. Needs Kubernetes 1.30, where
+  # ValidatingAdmissionPolicy reaches admissionregistration.k8s.io/v1; the chart
+  # refuses to render below that. There is no webhook fallback and there will
+  # not be one:
+  # that would mean the connector serving admission for the cluster.
+  enabled: false
+  # -- Who may set those labels, as namespace/name, rendered to the username
+  # system:serviceaccount:<namespace>:<name> the API server reports in
+  # request.userInfo. Required when enabled, and an empty list is refused
+  # and not installed: it would reject the workflow-controller's own pods and no run
+  # would ever start a step.
+  #
+  # The entry you want is the ServiceAccount of the workflow-controller
+  # Deployment, not the serviceAccountName on your workflows, and not the Argo
+  # server's. The controller creates every workflow pod under its own identity
+  # whatever the workflow runs as. Read it off the cluster:
+  #
+  #   kubectl -n <argo-namespace> get deploy workflow-controller \
+  #     -o jsonpath='{.spec.template.spec.serviceAccountName}'
+  #
+  # Argo's own manifests make that "argo" in namespace argo, so argo/argo. The
+  # argo-workflows Helm chart names it after the release instead, so it is
+  # usually argo/<release>-argo-workflows-workflow-controller. Guessing is what
+  # turns this into an outage, so read it.
+  #
+  # Anything else in this cluster that legitimately creates a pod carrying these
+  # labels belongs here too. Nothing does today: dagweave writes the labels into
+  # the manifest and the controller is what stamps the pod.
+  allowedServiceAccounts: []
+  #  - argo/argo
+
+# ---------------------------------------------------------------------------
+# OTLP trace receiver (off by default; the connector's other listener)
+# ---------------------------------------------------------------------------
+# Argo can export OpenTelemetry spans for a run: how long the controller took to
+# create each pod, and, if you also trace the executor, how long each step spent
+# pulling inputs down and pushing outputs and logs back up. Normally that needs a
+# Jaeger or a Tempo to send them to. Turn this on and the connector takes them
+# itself, sums them per node, and throws the spans away. What reaches dagweave is
+# four durations on the node status it already sends; no span ever leaves the
+# cluster, and there is no trace store to run.
+#
+# Point Argo at it with one environment variable on the workflow-controller
+# Deployment:
+#
+#   OTEL_EXPORTER_OTLP_ENDPOINT=http://connector-otlp.<namespace>.svc:4317
+#
+# That is the Service for the release name the install docs use, `connector`.
+# A release whose name does not contain "connector" gets
+# <release>-connector-otlp, and fullnameOverride replaces everything before
+# -otlp. The install notes print the exact URL.
+#
+# For the artifact and log durations, set the same variable on the executor too
+# (executor.env in workflow-controller-configmap): those spans come from the
+# workflow pods, not the controller. Without it you get pod creation only, which
+# is a smaller breakdown, not a wrong one.
+#
+# What it costs you in exposure: a connector port, the other being logForwarder
+# above. It is a ClusterIP with no Ingress, so nothing outside the cluster can reach it
+# and no firewall rule changes; the connector still opens every connection to
+# dagweave outbound. Inside the cluster it takes no credentials, because OTLP has
+# none to take. Any pod that can route to the Service can therefore post spans,
+# and the worst it achieves is wrong durations on a node whose id it guessed, or
+# filling the fixed-size buffers so real spans are dropped. It cannot read
+# anything back: the reply is empty by design. Narrow it with networkPolicy below
+# if that matters to you.
+otlpReceiver:
+  # -- Run the in-cluster OTLP trace receiver. Off by default. Requires
+  # features.status, since the durations ride on the per-node status it reports.
+  enabled: false
+  # -- Port for the OTLP/gRPC listener. 4317 is the OTLP default, which is what
+  # Argo's exporter assumes when the endpoint URL names no port.
+  port: 4317
+  networkPolicy:
+    # -- Restrict who may post spans. Off by default: it does nothing on a CNI
+    # that does not enforce NetworkPolicy, which reads like protection while
+    # being none, and the selector matching "the Argo controller" is per-install.
+    # The rendered policy selects the connector pods, so it also re-allows the
+    # metrics and health ports to keep them as open as they are with no policy.
+    enabled: false
+    # -- NetworkPolicyPeer entries allowed to reach the OTLP port. Required when
+    # networkPolicy.enabled is true; the chart refuses an empty list instead of
+    # rendering a policy that denies every span. Include the workflow pods too if
+    # you trace the executor, since those spans come from the runs themselves.
+    from: []
+    #  - namespaceSelector:
+    #      matchLabels:
+    #        kubernetes.io/metadata.name: argo
+    #    podSelector:
+    #      matchLabels:
+    #        app: workflow-controller
+
+# ---------------------------------------------------------------------------
+# CRDs
+# ---------------------------------------------------------------------------
+crds:
+  # -- Leave true: the CRDs always install from the chart's crds/ directory,
+  # because a CRD in templates/ is rendered in the same pass as the ConnectorConfig
+  # that needs it, and Helm maps every object against the API server before
+  # applying any of them. On a cluster that has never seen these types that
+  # mapping fails with "ensure CRDs are installed first". Setting it false
+  # fails the render.
+  #
+  # Helm has no conditional for crds/. To manage them out of band, pass Helm's own
+  # --skip-crds. Installed CRDs still carry helm.sh/resource-policy: keep, so they
+  # survive an uninstall.
+  install: true
+
+# ---------------------------------------------------------------------------
+# Self-update (on by default, scoped to the connector's own Deployment)
+# ---------------------------------------------------------------------------
+selfUpdate:
+  # -- Let dagweave move this connector's image tag by patching its own Deployment from a heartbeat reply. The RBAC is a namespaced Role in the release namespace holding apps/deployments get;patch with resourceNames pinned to the connector's own Deployment, so the connector cannot touch any other workload. What it can do is rewrite itself: the requested tag is not signature- or digest-checked and can go backwards, so turn this off if you pin versions yourself. Enabling it also injects the connector's own Deployment identity (POD_NAMESPACE, DEPLOYMENT_NAME); the value is written to ConnectorConfig.spec.selfUpdate, which the connector re-reads before every patch.
+  enabled: true
+
+# ---------------------------------------------------------------------------
+# ConnectorConfig + enrollment
+# ---------------------------------------------------------------------------
+connectorConfig:
+  # -- Render a cluster-scoped ConnectorConfig singleton.
+  create: true
+  # -- Name of the ConnectorConfig resource.
+  name: connector
+  # -- URL of the dagweave control plane the connector dials out to. Required
+  # when connectorConfig.create is true. The cluster never accepts inbound
+  # connections.
+  dagweaveEndpoint: ""
+  # -- Default feature toggles applied to ArgoConnections that do not set their
+  # own. Defaults to the top-level features map when left null.
+  defaultFeatures: {}
+
+# ---------------------------------------------------------------------------
+# ArgoConnection (on by default)
+# ---------------------------------------------------------------------------
+# The connector runs nothing until an ArgoConnection says which Argo Workflows
+# instance and namespaces it serves. The chart renders one, so helm install is
+# all a cluster needs. Helm owns it and the connector reconciles it.
+argoConnection:
+  # -- Render the ArgoConnection. Set false to manage your own.
+  create: true
+  # -- Name of the ArgoConnection, in the release namespace.
+  name: default
+  # -- Names the Argo Workflows instance this connection serves.
+  argoInstanceID: local
+  # -- Namespaces the connector may run workflows in. With targetNamespaces set,
+  # each of these must be on that list too, or the connector has no RBAC there.
+  # A targetNamespaces entry with features of its own gets an ArgoConnection of
+  # its own, named <name>-<namespace>, and is dropped from this list, since two
+  # connections serving one namespace make every run there ambiguous. Leave this
+  # list empty and it serves every namespace, which the chart refuses next to
+  # such an entry for the same reason.
+  namespaces:
+    - argo
+  # -- Per-connection feature overrides. A key left out takes its value from the
+  # top-level features map, which also decides the RBAC.
+  features: {}
+  # -- Any other ArgoConnection spec field, copied in as written. For example
+  # ephemeralNamespacePrefix, argoInstallScope, traceBackend, traceBackendURL,
+  # logSink or artifactRepoRef. The keys above win over the same key here.
+  # Name artifactRepoRef or databaseOffloadRef here and the artifacts Secret
+  # rule is pinned to those names with resourceNames, so the connector can get
+  # those Secrets and no others. Give each ref its namespace: a Role only gets
+  # the names of the Secrets in its own namespace. Name neither and the rule
+  # stays a get on any Secret in reach, because the chart cannot know which one
+  # a hand-applied ArgoConnection will name.
+  extraSpec: {}
+
+# The certificate authority that signed your dagweave's certificate. Only needed
+# when that certificate is not one the public trust store already carries, which
+# in practice means a dagweave inside your own network signed by your own CA.
+# Without this the connector cannot enrol at all: it refuses to send an enrolment
+# token over anything but TLS, and it cannot verify TLS it has no root for.
+# ---------------------------------------------------------------------------
+# Argo Workflows archive (opt-in)
+# ---------------------------------------------------------------------------
+argoServer:
+  # -- URL of argo-server, such as https://argo-server.argo.svc:2746. Argo serves its workflow archive only through argo-server, so setting this is what turns the archive feature on: dagweave then lists workflows Argo has deleted from the cluster but kept in its archive. Empty leaves the archive off. The connector reads only the two archived-workflows GET endpoints, and only for namespaces whose status feature is on. Argo needs persistence.archive enabled for there to be anything to read.
+  url: ""
+  caSecret:
+    # -- Name of an existing Secret holding a PEM CA bundle for an argo-server whose certificate is not publicly trusted. Empty uses the system roots.
+    name: ""
+    # -- Key inside that Secret holding the bundle.
+    key: ca.crt
+  tokenSecret:
+    # -- Name of an existing Secret holding the bearer token argo-server wants, as `Bearer`-less text. Empty sends no Authorization header, which is right for an argo-server running with --auth-mode=server or client-less access.
+    name: ""
+    # -- Key inside that Secret holding the token.
+    key: token
+
+dagweaveCA:
+  # -- Name of an existing Secret holding the CA bundle in PEM. Create it first:
+  # kubectl create secret generic dagweave-ca --from-file=ca.crt=/path/to/ca.crt
+  # Leave empty when dagweave has a publicly trusted certificate.
+  secretName: ""
+  # -- Key inside that Secret holding the bundle.
+  key: ca.crt
+
+enrollment:
+  # -- Render the enrolment Secret holding the one-time enrolment token. The
+  # connector generates and stores its keypair into this Secret at runtime; the
+  # chart never contains private keys.
+  create: true
+  # -- Name of the enrolment Secret. Referenced by the ConnectorConfig.
+  # Generated from the release name when empty.
+  secretName: ""
+  # -- One-time enrolment token issued by dagweave. Required on install when enrollment.create is true. Leave it empty on an upgrade and the Secret keeps the token and keypair it already holds; set it and the stored token is replaced, which dagweave refuses to bind if this cluster's keypair already has an identity. Prefer --set-string or a values override in CI over committing this to source control. Helm stores every value you pass in its own release Secret, so `helm get values` prints this one back for as long as the release exists. By then it opens nothing: dagweave clears the token when it binds, and expires it 24 hours after minting it in any case. Set enrollment.create=false and provision the Secret yourself to keep it out of the release.
+  token: ""
+
+# ---------------------------------------------------------------------------
+# Container / runtime
+# ---------------------------------------------------------------------------
+
+# -- Resource requests and limits for the manager container.
+resources:
+  requests:
+    cpu: 10m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 128Mi
+
+# -- Pod-level security context (restricted PSS).
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+# -- Container-level security context (restricted PSS).
+securityContext:
+  readOnlyRootFilesystem: true
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+
+# Health probes served on the health port (must match probesPort).
+probes:
+  # -- Health/readiness probe port. Passed to --health-probe-bind-address.
+  port: 8081
+  liveness:
+    initialDelaySeconds: 15
+    periodSeconds: 20
+    # Under a disk cap the health endpoint can take longer than the 1 s Kubernetes default, which restarts a working manager.
+    timeoutSeconds: 5
+    failureThreshold: 6
+  readiness:
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 5
+
+metrics:
+  # -- Serve controller-runtime metrics.
+  enabled: true
+  # -- Metrics port.
+  port: 8443
+  # -- Serve metrics over HTTPS with authn/authz (RBAC-protected). When true the
+  # metrics-auth ClusterRole (TokenReview/SubjectAccessReview) is installed.
+  secure: true
+  service:
+    # -- Create a Service in front of the metrics port.
+    create: true
+    type: ClusterIP
+  serviceMonitor:
+    # -- Create a Prometheus Operator ServiceMonitor. Requires the
+    # monitoring.coreos.com CRDs to be present in the cluster.
+    enabled: false
+    # -- Skip TLS verification when scraping (self-signed serving cert).
+    insecureSkipVerify: true
+    # -- Additional labels for the ServiceMonitor (e.g. release: prometheus).
+    labels: {}
+    interval: ""
+
+# -- Enable HTTP/2 on the metrics/webhook servers. Left off by default to avoid
+# known HTTP/2 rapid-reset / stream-cancel CVEs.
+enableHTTP2: false
+
+# -- Manager log level: debug, info or error.
+logLevel: info
+
+# -- Manager log format: json for a log pipeline, or console for lines a person reads with kubectl logs.
+logFormat: json
+
+# -- Extra command-line args appended to the manager.
+extraArgs: []
+# -- Extra environment variables for the manager container.
+extraEnv: []
+# -- Annotations to add to the controller Pods.
+podAnnotations: {}
+# -- Labels to add to the controller Pods.
+podLabels: {}

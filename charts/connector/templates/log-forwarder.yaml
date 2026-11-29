@@ -1,0 +1,28 @@
+{{- if .Values.logForwarder.enabled }}
+{{- if not .Values.features.logs }}
+{{- fail "logForwarder.enabled is true but features.logs is false; the Vector DaemonSet that pushes to the forwarder is what features.logs installs, so with logs off this renders a listener nothing will ever call. Turn features.logs on, or turn the forwarder off." }}
+{{- end }}
+{{- /* Cluster-internal, like the OTLP receiver: no Ingress template exists and
+the service type is written here and not taken from values, because
+publishing this would put a port that mints dagweave assertions on the internet.
+Reaching it needs a pod in this cluster, so no firewall rule moves and dagweave
+still cannot dial in. It selects every connector pod, not the leader alone:
+the forwarder holds no leader-scoped state, so a standby serves a batch as well
+as the elected replica does. */}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "connector.fullname" . }}-logs
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "connector.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: logfwd
+      port: {{ .Values.logForwarder.port }}
+      targetPort: logfwd
+      protocol: TCP
+  selector:
+    {{- include "connector.podSelector" . | nindent 4 }}
+{{- end }}

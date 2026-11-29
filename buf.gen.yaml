@@ -1,0 +1,17 @@
+version: v2
+managed:
+  enabled: true
+  override:
+    # All generated Go lands under github.com/dagweave/connector/gen/... so the
+    # import path mirrors the proto directory (dagweave/connector/v1). Managed
+    # mode sets go_package from this prefix; the explicit option in each .proto
+    # documents the same intent.
+    - file_option: go_package_prefix
+      value: github.com/dagweave/connector/gen
+plugins:
+  - local: protoc-gen-go
+    out: gen
+    opt: paths=source_relative
+  - local: protoc-gen-connect-go
+    out: gen
+    opt: paths=source_relative

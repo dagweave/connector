@@ -1,0 +1,209 @@
+{{- if .Values.features.logs }}
+{{- $sink := .Values.logs.sink }}
+{{- if not (has $sink.type (list "console" "s3" "loki" "http")) }}
+{{- fail (printf "logs.sink.type must be one of console|s3|loki|http, got %q" $sink.type) }}
+{{- end }}
+{{- /* dagweave-hosted mode swaps the default label shape for dagweave's own
+     labels and team routing. It only makes sense against the loki sink. */ -}}
+{{- $dagweaveHosted := $sink.loki.dagweaveHosted | default false }}
+{{- if and $dagweaveHosted (ne $sink.type "loki") }}
+{{- fail (printf "logs.sink.loki.dagweaveHosted=true requires logs.sink.type=loki, got %q" $sink.type) }}
+{{- end }}
+{{- /* Hosted mode addresses the forwarder Service and reads no endpoint from
+     values. Nothing here renders a direct Loki endpoint: the team
+     comes from an assertion only the connector can sign, and an endpoint that
+     went round the forwarder would go round the signature too. */ -}}
+{{- if $dagweaveHosted }}
+{{- if not .Values.logForwarder.enabled }}
+{{- fail "logs.sink.loki.dagweaveHosted=true needs logForwarder.enabled=true; hosted logs ship to the connector's forwarder Service, and with the forwarder off that Service is never created, so Vector would retry forever into a name that does not resolve. Turn logForwarder.enabled on, or turn dagweaveHosted off and name your own Loki in logs.sink.loki.endpoint." }}
+{{- end }}
+{{- if $sink.loki.endpoint }}
+{{- fail (printf "logs.sink.loki.endpoint=%q is set with logs.sink.loki.dagweaveHosted=true. Hosted mode addresses the connector's forwarder Service and reads no endpoint, so this one would ship nothing while reading like a Loki you chose. Clear logs.sink.loki.endpoint, or set dagweaveHosted=false to ship to that Loki yourself." $sink.loki.endpoint) }}
+{{- end }}
+{{- end }}
+{{- /* Sinks read from the dagweave drop-filter when hosted, else straight from
+     the enrichment remap. */ -}}
+{{- $sinkInput := ternary "dagweave_filter" "argo_meta" $dagweaveHosted }}
+{{- $lokiEndpoint := ternary (printf "http://%s-logs.%s.svc:%v" (include "connector.fullname" .) .Release.Namespace .Values.logForwarder.port) $sink.loki.endpoint $dagweaveHosted }}
+{{- /* Where a run dagweave did not start can exist: the rendered ArgoConnections' namespaces. Empty leaves only the source's bound. */ -}}
+{{- $adoptedIn := list }}
+{{- if and $dagweaveHosted .Values.argoConnection.namespaces (include "connector.renderArgoConnection" .) }}
+{{- $adoptedIn = .Values.argoConnection.namespaces }}
+{{- range $t := include "connector.targets" . | fromJsonArray }}
+{{- if $t.own }}{{ $adoptedIn = append $adoptedIn $t.name }}{{ end }}
+{{- end }}
+{{- $adoptedIn = uniq $adoptedIn }}
+{{- end }}
+{{- /* With no ArgoConnection rendered the chart cannot see what is served, so the list the operator gave stands in for it. */ -}}
+{{- if and $dagweaveHosted (not $adoptedIn) .Values.logs.adoptedNamespaces }}
+{{- $adoptedIn = .Values.logs.adoptedNamespaces }}
+{{- end }}
+# =============================================================================
+# Vector configuration for the log-collection DaemonSet (feature "logs").
+#
+# Pipeline:
+#   kubernetes_logs source  ->  remap (attach workflow metadata)  ->  sink
+#
+# The source tails pods carrying logs.argoPodLabelSelector. That is an existence
+# check: any pod wearing the label satisfies it, whoever made the pod. It narrows
+# what Vector reads and says nothing about where a line came from.
+# targetNamespaces bounds the source to the namespaces the chart writes Roles
+# into. Left empty it reads every namespace, the same reach the feature rules
+# have in that mode.
+{{- if $dagweaveHosted }}
+# Log bytes go to the connector's own log forwarder, which signs for each batch
+# and hands it to dagweave; this is the one sink dagweave is in the path of.
+# That includes Argo pods dagweave did not start, and their bytes count toward the log allowance.
+{{- else }}
+# Log bytes are shipped straight to the configured sink you own and are
+# not proxied through dagweave.
+{{- end }}
+# =============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "connector.fullname" . }}-vector
+  namespace: {{ .Release.Namespace }}
+  labels:
+    helm.sh/chart: {{ include "connector.chart" . }}
+    app.kubernetes.io/name: {{ include "connector.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: log-collector
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/part-of: connector
+data:
+  vector.yaml: |
+    # Vector writes checkpoints/buffers here; backed by a hostPath volume so
+    # progress survives pod restarts.
+    data_dir: /vector-data-dir
+
+    sources:
+      argo_pods:
+        type: kubernetes_logs
+        # Existence check: every pod Argo launches for a Workflow wears this
+        # label, and so does anything else that sets it.
+        extra_label_selector: {{ .Values.logs.argoPodLabelSelector | quote }}
+        # How often Vector looks for new pod log files. Vector's default is 60s,
+        # so a short step could be over before its log file was even found.
+        # Globbing /var/log/pods once a second is cheap.
+        glob_minimum_cooldown_ms: 1000
+        {{- if .Values.targetNamespaces }}
+        {{- /* A namespace whose own features turn logs off is left out. */}}
+        {{- $logged := list }}
+        {{- range $t := include "connector.targets" . | fromJsonArray }}
+        {{- if $t.features.logs }}{{ $logged = append $logged $t.name }}{{ end }}
+        {{- end }}
+        {{- if not $logged }}
+        {{- fail "every targetNamespaces entry turns logs off, so Vector would tail nothing. Set features.logs=false instead." }}
+        {{- end }}
+        {{- with $logged }}
+        # Kubernetes stamps this label on every namespace itself (>=1.22, and
+        # the chart requires 1.25), so nothing has to label them here.
+        extra_namespace_label_selector: {{ printf "kubernetes.io/metadata.name in (%s)" (join "," .) | quote }}
+        {{- end }}
+        {{- end }}
+
+    transforms:
+      argo_meta:
+        type: remap
+        inputs:
+          - argo_pods
+        # Promote the useful Kubernetes metadata to top-level fields so the sink
+        # and LogRef reporting can key on workflow/node/container.
+        #
+        # .node is the Argo *node id* (a step within the workflow DAG),
+        # sourced from the workflows.argoproj.io/node-id pod annotation. It is
+        # not the Kubernetes host the pod landed on (pod_node_name), which is
+        # meaningless for log routing.
+        {{- if $dagweaveHosted }}
+        source: |
+          # Loki drops an empty label, so a pod without both dagweave labels ships with no workflow.
+          owner = string(.kubernetes.pod_labels."dagweave.io/owner-id") ?? ""
+          .workflow = string(.kubernetes.pod_labels."dagweave.io/workflow-id") ?? ""
+          if owner == "" { .workflow = "" }
+          .argo_workflow = string(.kubernetes.pod_labels."workflows.argoproj.io/workflow") ?? ""
+          .namespace = .kubernetes.pod_namespace
+          .node = .kubernetes.pod_annotations."workflows.argoproj.io/node-id"
+          .container = .kubernetes.container_name
+        {{- else }}
+        source: |
+          .workflow = .kubernetes.pod_labels."workflows.argoproj.io/workflow"
+          .workflow_namespace = .kubernetes.pod_namespace
+          .pod = .kubernetes.pod_name
+          .container = .kubernetes.container_name
+          .node = .kubernetes.pod_annotations."workflows.argoproj.io/node-id"
+        {{- end }}
+      {{- if $dagweaveHosted }}
+      dagweave_filter:
+        type: filter
+        inputs:
+          - argo_meta
+        # An adopted pod outside the served namespaces has no run to read it from, so its logs count against no team.
+        {{- if $adoptedIn }}
+        condition: '.workflow != "" || (.argo_workflow != "" && includes({{ toJson $adoptedIn }}, .namespace))'
+        {{- else }}
+        condition: '.workflow != "" || .argo_workflow != ""'
+        {{- end }}
+      {{- end }}
+
+    sinks:
+      out:
+      {{- if eq $sink.type "console" }}
+        # Dev default: print enriched events to stdout. Swap for s3/loki/http in
+        # production so logs land in a durable backend you own.
+        type: console
+        inputs:
+          - {{ $sinkInput }}
+        encoding:
+          codec: json
+      {{- else if eq $sink.type "s3" }}
+        type: aws_s3
+        inputs:
+          - {{ $sinkInput }}
+        bucket: {{ $sink.s3.bucket | quote }}
+        region: {{ $sink.s3.region | quote }}
+        key_prefix: {{ $sink.s3.keyPrefix | quote }}
+        compression: {{ $sink.s3.compression | quote }}
+        # AWS credentials come from logs.sink.s3.auth.secretName (injected as
+        # env vars on the container) or the node/IRSA role when that is empty.
+        encoding:
+          codec: json
+      {{- else if eq $sink.type "loki" }}
+        type: loki
+        inputs:
+          - {{ $sinkInput }}
+        endpoint: {{ $lokiEndpoint | quote }}
+        {{- if $dagweaveHosted }}
+        {{- /* No tenant_id. dagweave reads the team
+             off the connector row the assertion authenticated and drops whatever
+             the request named, so one written here would be a lie in a config
+             file. It is left out of the rendered config, not commented
+             out in it, so grepping a render for tenant_id finds nothing. */}}
+        # dagweave-hosted logs: the connector's forwarder, dagweave stream
+        # labels, raw log line (text codec).
+        encoding:
+          codec: text
+        labels:
+          workflow: '{{ `{{ workflow }}` }}'
+          argo_workflow: '{{ `{{ argo_workflow }}` }}'
+          namespace: '{{ `{{ namespace }}` }}'
+          node: '{{ `{{ node }}` }}'
+          container: '{{ `{{ container }}` }}'
+        {{- else }}
+        encoding:
+          codec: json
+        labels:
+          workflow: '{{ `{{ workflow }}` }}'
+          namespace: '{{ `{{ workflow_namespace }}` }}'
+          node: '{{ `{{ node }}` }}'
+        {{- end }}
+      {{- else if eq $sink.type "http" }}
+        type: http
+        inputs:
+          - {{ $sinkInput }}
+        uri: {{ $sink.http.uri | quote }}
+        method: post
+        encoding:
+          codec: json
+      {{- end }}
+{{- end }}

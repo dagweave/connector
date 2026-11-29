@@ -1,0 +1,37 @@
+# The connector reads its token from the enrollment Secret and never writes
+# there. It keeps its keypair and enrolled id in an identity Secret it creates
+# (internal/auth SaveIdentity), so it needs create on Secrets in its own
+# namespace, which resourceNames cannot pin, and get and update on that one
+# name. The names below are the chart's defaults and the --identity-secret
+# default; move them whenever enrollmentSecretRef or that flag moves.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/name: connector
+    app.kubernetes.io/managed-by: kustomize
+  name: enrollment-role
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  resourceNames:
+  - connector-enrollment
+  verbs:
+  - get
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  resourceNames:
+  - connector-identity
+  verbs:
+  - get
+  - update
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  verbs:
+  - create

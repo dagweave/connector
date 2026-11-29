@@ -1,0 +1,381 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.21.0
+  name: argoconnections.connector.dagweave.com
+spec:
+  group: connector.dagweave.com
+  names:
+    kind: ArgoConnection
+    listKind: ArgoConnectionList
+    plural: argoconnections
+    singular: argoconnection
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.argoInstanceID
+      name: Instance
+      type: string
+    - jsonPath: .status.healthy
+      name: Healthy
+      type: boolean
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: ArgoConnection is the Schema for the argoconnections API.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: spec defines the desired state of ArgoConnection
+            properties:
+              argoInstallScope:
+                description: |-
+                  argoInstallScope tells dagweave whether this Argo Workflows controller
+                  watches the whole cluster or a single namespace. A namespace-scoped
+                  controller cannot run anything in a namespace that did not exist when it
+                  started, which rules out a namespace per run entirely and makes a namespace
+                  per group something you have to point a controller at yourself.
+
+                  The connector does not guess. Argo's scope lives in its controller's command
+                  line and its RBAC, and reading either would mean granting the connector
+                  cluster-wide Deployment and RBAC reads to answer a question you can answer in
+                  one field. Unset therefore means unknown, and dagweave refuses a per-run
+                  namespace on unknown exactly as it does on namespaced.
+                enum:
+                - cluster
+                - namespaced
+                type: string
+              argoInstanceID:
+                description: |-
+                  argoInstanceID uniquely identifies the Argo Workflows instance this
+                  connection serves. It disambiguates instances within dagweave when a
+                  cluster hosts more than one.
+                minLength: 1
+                type: string
+              argoServerRef:
+                description: |-
+                  argoServerRef optionally points at the Argo Server Service that reaches
+                  the Argo API. When empty the connector talks to the Kubernetes API only.
+                properties:
+                  name:
+                    description: name is the name of the Service.
+                    minLength: 1
+                    type: string
+                  namespace:
+                    description: |-
+                      namespace is the namespace of the Service. Defaults to the
+                      ArgoConnection's own namespace when empty.
+                    type: string
+                  port:
+                    description: port is the Service port to reach the Argo Server
+                      API on.
+                    format: int32
+                    type: integer
+                required:
+                - name
+                type: object
+              artifactRepoRef:
+                description: |-
+                  artifactRepoRef optionally references a Secret holding read credentials
+                  for your artifact repository (e.g. S3). Artifacts are read from
+                  your own store and are not copied into dagweave. The same Secret
+                  is what features.artifactUploads writes with, and the credential in it
+                  needs PutObject on uploads/* before an upload can succeed; a read-only key
+                  leaves the store refusing every one, which the connector reports verbatim.
+                properties:
+                  name:
+                    description: name is unique within a namespace to reference a
+                      secret resource.
+                    type: string
+                  namespace:
+                    description: namespace defines the space within which the secret
+                      name must be unique.
+                    type: string
+                type: object
+                x-kubernetes-map-type: atomic
+              databaseOffloadRef:
+                description: |-
+                  databaseOffloadRef optionally references a Secret holding credentials for
+                  the database Argo offloads large workflow status to, so the connector can
+                  read offloaded status and forward it to dagweave.
+                properties:
+                  name:
+                    description: name is unique within a namespace to reference a
+                      secret resource.
+                    type: string
+                  namespace:
+                    description: namespace defines the space within which the secret
+                      name must be unique.
+                    type: string
+                type: object
+                x-kubernetes-map-type: atomic
+              ephemeralNamespacePrefix:
+                description: |-
+                  ephemeralNamespacePrefix authorises a whole family of namespace names at
+                  once, instead of a name at a time. The connector serves, creates and deletes
+                  a namespace outside spec.namespaces only when this is non-empty, the name
+                  starts with it, and the namespace carries the dagweave.io/owner label. Three
+                  conditions, all yours. A namespace dagweave invents outside the prefix is
+                  refused, and so is a delete aimed at one the connector did not create.
+
+                  Empty by default, which leaves ephemeral namespaces inert however
+                  features.ephemeralNamespaces is set. A glob is not offered: a
+                  mistyped glob silently widens and leaves nothing to review.
+                type: string
+              features:
+                description: |-
+                  features toggles each connector capability for this connection. A
+                  disabled feature runs no controller and installs no ClusterRole.
+                properties:
+                  artifactUploads:
+                    description: |-
+                      artifactUploads lets dagweave put a file somebody attached to a run into
+                      that same object store, under uploads/{namespace}/{uuid}/{filename}, so a
+                      workflow can read it as an input artifact. Separate from artifacts: that
+                      one is a read, this one spends a write credential in your bucket on bytes a
+                      user handed to dagweave, and an operator who allowed the read has said
+                      nothing about the write. Optional; defaults to false, and
+                      inert without spec.artifactRepoRef.
+                    type: boolean
+                  artifacts:
+                    description: |-
+                      artifacts enables reading workflow artifacts from your object
+                      store and surfacing them in dagweave.
+                    type: boolean
+                  ephemeralNamespaces:
+                    description: |-
+                      ephemeralNamespaces lets dagweave ask for a namespace per group or per run,
+                      and lets the connector delete one it created. Creating a namespace is
+                      cluster-scoped and cannot be narrowed by resourceNames, so this is a real
+                      widening of the connector's footprint and the chart installs the RBAC for it
+                      only when features.ephemeralNamespaces is set there too. Optional; defaults
+                      to false, and an empty spec.ephemeralNamespacePrefix leaves it inert even
+                      when true.
+                    type: boolean
+                  logs:
+                    description: logs enables collection of workflow pod logs back
+                      to dagweave.
+                    type: boolean
+                  runIdentity:
+                    description: |-
+                      runIdentity lets dagweave ask for the ServiceAccount, Role and RoleBinding a
+                      run executes as, composed only from the permission templates in
+                      ConnectorConfig.spec.runIdentity.templates. Optional; defaults to false, and
+                      an empty template list leaves it inert even when true.
+                    type: boolean
+                  sources:
+                    description: sources enables reading the operator-provisioned
+                      data-source Secrets that answer ListSourceItems/GetSourceItem.
+                      Optional; defaults to false.
+                    type: boolean
+                  status:
+                    description: status enables collection of workflow status back
+                      to dagweave.
+                    type: boolean
+                  submit:
+                    description: |-
+                      submit lets dagweave create/update/delete Argo Workflow,
+                      WorkflowTemplate and CronWorkflow resources in the target namespaces.
+                    type: boolean
+                type: object
+              logSink:
+                description: |-
+                  logSink optionally describes where the log-collection DaemonSet (feature
+                  "logs") ships this connection's workflow pod logs, letting the connector
+                  report LogRefs that point at that backend. It must match the Helm chart's
+                  logs.sink config (charts/connector values.yaml). Reference-only: the
+                  connector never reads log bytes.
+                properties:
+                  s3:
+                    description: |-
+                      s3 configures the S3-compatible sink; set it when type is "s3". Only the
+                      s3 sink yields a fetchable LogRef location today.
+                    properties:
+                      bucket:
+                        description: |-
+                          bucket is the target bucket Vector's aws_s3 sink writes to. Must match
+                          chart logs.sink.s3.bucket.
+                        minLength: 1
+                        type: string
+                      keyPrefix:
+                        description: |-
+                          keyPrefix is prepended to every log object key Vector writes. Must match
+                          chart logs.sink.s3.keyPrefix.
+                        type: string
+                    required:
+                    - bucket
+                    type: object
+                  type:
+                    description: type selects the sink backend. Mirrors chart logs.sink.type.
+                    enum:
+                    - console
+                    - s3
+                    - loki
+                    - http
+                    type: string
+                required:
+                - type
+                type: object
+              namespaces:
+                description: |-
+                  namespaces lists the namespaces this connection targets (where the Argo
+                  Workflows instance runs and where the connector applies and reads
+                  resources).
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
+              traceBackend:
+                description: |-
+                  traceBackend names the UI dagweave should send trace links to, so you can
+                  give it a root instead of hand-encoding a query. The query shape belongs to
+                  the UI, not to the storage behind it: Jaeger answers on its own
+                  search page, Tempo is read through Grafana Explore, and the two take
+                  unrelated parameters, so it cannot be guessed from the URL. Unset means no
+                  backend, and dagweave then builds no links instead of dead ones.
+                enum:
+                - jaeger
+                - tempo
+                type: string
+              traceBackendDatasource:
+                description: |-
+                  traceBackendDatasource is the Grafana datasource uid holding the Tempo
+                  traces. Grafana Explore has no way to say "the Tempo one", and letting it
+                  fall back to the org default would run TraceQL against whichever datasource
+                  that is. Tempo therefore gets no links without it. Ignored for Jaeger.
+                type: string
+              traceBackendURL:
+                description: |-
+                  traceBackendURL is the root of that UI: a Jaeger UI root, or a Grafana root
+                  when the backend is Tempo. Either template above, if you set it, wins over
+                  anything dagweave derives from here.
+                type: string
+              traceURLTemplate:
+                description: |-
+                  traceURLTemplate optionally points at the OpenTelemetry backend Argo's
+                  controller exports spans to. dagweave renders it per run node with
+                  {namespace}, {name} and {nodeId} substituted, since those are the
+                  attributes Argo stamps on its node spans. The link is a search query, not a lookup by id, because a node span's id is not written
+                  anywhere dagweave can read it.
+                type: string
+              workflowTraceURLTemplate:
+                description: |-
+                  workflowTraceURLTemplate is the same idea for the run as a whole. Argo's
+                  workflow span carries name and namespace and no node id, so this takes
+                  {namespace} and {name} only and wants a query that omits node_id.
+                type: string
+            required:
+            - argoInstanceID
+            type: object
+          status:
+            description: status defines the observed state of ArgoConnection
+            properties:
+              conditions:
+                description: |-
+                  conditions represent the current state of the ArgoConnection resource.
+                  The "Ready" condition reports whether the connection is configured.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              enabledFeatures:
+                description: |-
+                  enabledFeatures lists the feature names currently switched on, derived
+                  from spec.features.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
+              healthy:
+                description: healthy reports whether the connection is currently usable.
+                type: boolean
+              lastSyncTime:
+                description: lastSyncTime is the last time the connector reconciled
+                  this connection.
+                format: date-time
+                type: string
+              observedArgoVersion:
+                description: |-
+                  observedArgoVersion is the Argo Workflows version last detected on the
+                  target instance. Populated by the status feature in a later epic.
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

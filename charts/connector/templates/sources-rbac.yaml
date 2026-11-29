@@ -1,0 +1,44 @@
+{{- if .Values.features.sources }}
+{{- /*
+Feature "sources": list the Secrets labelled sources.connector.dagweave.io/id.
+internal/source/reader.go only ever lists in the connector's own namespace,
+through the manager's uncached API reader, so this is a namespaced Role and not
+a block in the ClusterRole, and list is the only verb it uses.
+
+No resourceNames. A list rule carrying resourceNames
+does not narrow this list, it forbids it: the apiserver matches resourceNames
+against a request name that a label-selector list does not carry, so every source
+read would 403. Only reader.go's selector keeps this off the enrollment Secret
+sitting in the same namespace.
+*/ -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "connector.fullname" . }}-sources
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "connector.labels" . | nindent 4 }}
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  verbs:
+  - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "connector.fullname" . }}-sources
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "connector.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "connector.fullname" . }}-sources
+subjects:
+- kind: ServiceAccount
+  name: {{ include "connector.serviceAccountName" . }}
+  namespace: {{ .Release.Namespace }}
+{{- end }}

@@ -1,0 +1,582 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "connector chart values",
+  "description": "Closed at the root and through every block whose keys the chart enumerates, so a key nothing reads is a refused install rather than a setting that quietly does nothing. The blocks left open are the ones the chart hands to Kubernetes whole and cannot know the shape of: global, which a parent chart fills in, plus affinity, nodeSelector, resources, the security contexts, annotations and labels. Types are here for the values a template branches on, because helm's --set-string turns false into the string \"false\" and a Go template reads that as true, so an untyped boolean guard says yes to an operator who wrote no. The lists carry a type for the same reason, since --set x=[] is the string \"[]\" and truthy as well, and their items are non-empty because --set x={} is a list holding one empty string, which renders as a namespace with no name. A new value in values.yaml needs a line here too, or the chart refuses the value it just shipped.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "global": {},
+    "replicaCount": {},
+    "deployment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "podSelector": {"type": "object", "additionalProperties": {"type": "string"}}
+      }
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": {},
+        "tag": {},
+        "digest": {},
+        "pullPolicy": {}
+      }
+    },
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "nameOverride": {},
+    "fullnameOverride": {},
+    "serviceAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": {
+          "type": "boolean"
+        },
+        "name": {},
+        "annotations": {}
+      }
+    },
+    "leaderElection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "podDisruptionBudget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "maxUnavailable": {},
+        "minAvailable": {}
+      }
+    },
+    "topologySpreadConstraints": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "whenUnsatisfiable": {},
+        "maxSkew": {},
+        "zone": {
+          "type": "boolean"
+        },
+        "hostname": {
+          "type": "boolean"
+        }
+      }
+    },
+    "podAntiAffinity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "type": {},
+        "topologyKey": {}
+      }
+    },
+    "affinity": {},
+    "nodeSelector": {},
+    "tolerations": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "priorityClassName": {},
+    "terminationGracePeriodSeconds": {},
+    "targetNamespaces": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "string",
+            "minLength": 1
+          },
+          {
+            "type": "object",
+            "description": "A namespace with features of its own. Only the features whose RBAC is per namespace can be set here; the cluster-scoped ones stay on the top-level map.",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "features": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "submit": {
+                    "type": "boolean"
+                  },
+                  "status": {
+                    "type": "boolean"
+                  },
+                  "logs": {
+                    "type": "boolean"
+                  },
+                  "artifacts": {
+                    "type": "boolean"
+                  },
+                  "artifactUploads": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "features": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "submit": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "boolean"
+        },
+        "logs": {
+          "type": "boolean"
+        },
+        "artifacts": {
+          "type": "boolean"
+        },
+        "artifactUploads": {
+          "type": "boolean"
+        },
+        "sources": {
+          "type": "boolean"
+        },
+        "runIdentity": {
+          "type": "boolean"
+        },
+        "ephemeralNamespaces": {
+          "type": "boolean"
+        },
+        "clusterWorkflowTemplates": {
+          "type": "boolean"
+        }
+      }
+    },
+    "runIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "namespaces": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "templates": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "logs": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "vector": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "image": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "repository": {},
+                "tag": {},
+                "digest": {},
+                "pullPolicy": {}
+              }
+            },
+            "resources": {}
+          }
+        },
+        "runAsRoot": {
+          "type": "boolean"
+        },
+        "tolerations": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "excludeNodeLabels": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "nodeSelector": {},
+        "podAnnotations": {},
+        "podLabels": {},
+        "extraEnv": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "argoPodLabelSelector": {},
+        "adoptedNamespaces": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "sink": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {},
+            "s3": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "bucket": {},
+                "region": {},
+                "keyPrefix": {},
+                "compression": {},
+                "auth": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "secretName": {}
+                  }
+                }
+              }
+            },
+            "loki": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "endpoint": {},
+                "dagweaveHosted": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "http": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "uri": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "logForwarder": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "port": {}
+      }
+    },
+    "podLabelGuard": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "allowedServiceAccounts": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "otlpReceiver": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "port": {},
+        "networkPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "from": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "crds": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "install": {
+          "type": "boolean"
+        }
+      }
+    },
+    "selfUpdate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "connectorConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": {
+          "type": "boolean"
+        },
+        "name": {},
+        "dagweaveEndpoint": {},
+        "defaultFeatures": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "submit": {
+              "type": "boolean"
+            },
+            "status": {
+              "type": "boolean"
+            },
+            "logs": {
+              "type": "boolean"
+            },
+            "artifacts": {
+              "type": "boolean"
+            },
+            "artifactUploads": {
+              "type": "boolean"
+            },
+            "sources": {
+              "type": "boolean"
+            },
+            "runIdentity": {
+              "type": "boolean"
+            },
+            "ephemeralNamespaces": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "enrollment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": {
+          "type": "boolean"
+        },
+        "secretName": {},
+        "token": {}
+      }
+    },
+    "resources": {},
+    "podSecurityContext": {},
+    "securityContext": {},
+    "probes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "port": {},
+        "liveness": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "initialDelaySeconds": {},
+            "periodSeconds": {},
+            "timeoutSeconds": {},
+            "failureThreshold": {}
+          }
+        },
+        "readiness": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "initialDelaySeconds": {},
+            "periodSeconds": {},
+            "timeoutSeconds": {}
+          }
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "port": {},
+        "secure": {
+          "type": "boolean"
+        },
+        "service": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "create": {
+              "type": "boolean"
+            },
+            "type": {}
+          }
+        },
+        "serviceMonitor": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "insecureSkipVerify": {
+              "type": "boolean"
+            },
+            "labels": {},
+            "interval": {}
+          }
+        }
+      }
+    },
+    "enableHTTP2": {
+      "type": "boolean"
+    },
+    "logLevel": {
+      "type": "string",
+      "enum": ["debug", "info", "error"]
+    },
+    "logFormat": {
+      "type": "string",
+      "enum": ["json", "console"]
+    },
+    "extraArgs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "extraEnv": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "podAnnotations": {},
+    "podLabels": {},
+    "argoConnection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": { "type": "boolean" },
+        "name": { "type": "string", "minLength": 1 },
+        "argoInstanceID": { "type": "string", "minLength": 1 },
+        "namespaces": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "features": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "submit": { "type": "boolean" },
+            "status": { "type": "boolean" },
+            "logs": { "type": "boolean" },
+            "artifacts": { "type": "boolean" },
+            "artifactUploads": { "type": "boolean" },
+            "sources": { "type": "boolean" },
+            "runIdentity": { "type": "boolean" },
+            "ephemeralNamespaces": { "type": "boolean" }
+          }
+        },
+        "extraSpec": { "type": "object" }
+      }
+    },
+    "argoServer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "type": "string",
+          "pattern": "^(https?://.+)?$",
+          "description": "URL of argo-server. Setting it turns the workflow archive feature on."
+        },
+        "caSecret": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {"type": "string"},
+            "key": {"type": "string", "minLength": 1}
+          }
+        },
+        "tokenSecret": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {"type": "string"},
+            "key": {"type": "string", "minLength": 1}
+          }
+        }
+      }
+    },
+    "dagweaveCA": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "secretName": {
+          "type": "string",
+          "description": "Name of an existing Secret holding the CA bundle that signed dagweave's certificate. Empty when dagweave's certificate is publicly trusted."
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Key inside that Secret holding the PEM bundle."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,114 @@
+{{ .Chart.Name }} {{ .Chart.Version }} has been installed as release "{{ .Release.Name }}" in namespace "{{ .Release.Namespace }}".
+
+High availability:
+  replicas:                 {{ .Values.replicaCount }}
+  leader election:          {{ .Values.leaderElection.enabled }}
+  PodDisruptionBudget:      {{ .Values.podDisruptionBudget.enabled }}
+  topology spread:          zone={{ .Values.topologySpreadConstraints.zone }} hostname={{ .Values.topologySpreadConstraints.hostname }} ({{ .Values.topologySpreadConstraints.whenUnsatisfiable }})
+  pod anti-affinity:        {{ .Values.podAntiAffinity.enabled }} ({{ .Values.podAntiAffinity.type }})
+
+Enabled features (each gates its own rules):
+  submit:    {{ .Values.features.submit }}
+  status:    {{ .Values.features.status }}
+  logs:      {{ .Values.features.logs }}
+  artifacts: {{ .Values.features.artifacts }}
+  runIdentity: {{ .Values.features.runIdentity }}
+
+{{ if .Values.targetNamespaces -}}
+Namespaces served: {{ join ", " (include "connector.targetNames" . | fromJsonArray) }}
+The feature rules above are Roles in those namespaces, and the manager watches
+nowhere else. Adding a namespace later means adding it here and upgrading.
+{{- else -}}
+Namespaces served: all of them, including any created later.
+targetNamespaces is empty, so the feature rules above are a ClusterRole. With
+artifacts on that means Secret get in every namespace. Set targetNamespaces to
+scope it down.
+{{- end }}
+{{- if .Values.runIdentity.templates }}
+
+Run identity is ON with {{ len .Values.runIdentity.templates }} permission template(s).
+This connector now holds the UNION of every one of them, standing, in:
+  {{ join ", " .Values.runIdentity.namespaces }}
+Read it before you rely on it:
+  helm get manifest {{ .Release.Name }} -n {{ .Release.Namespace }} | \
+    yq 'select(.metadata.name == "{{ include "connector.fullname" . }}-run-identity")'
+{{- end }}
+
+{{- if .Values.otlpReceiver.enabled }}
+
+OTLP trace receiver is ON. Nothing exports to it yet. Put this on your
+workflow-controller Deployment, and on executor.env in
+workflow-controller-configmap for the artifact and log timings:
+  OTEL_EXPORTER_OTLP_ENDPOINT=http://{{ include "connector.fullname" . }}-otlp.{{ .Release.Namespace }}.svc:{{ .Values.otlpReceiver.port }}
+It is a ClusterIP with no Ingress, so this is the only port the connector
+listens on and your firewall rules do not change.
+{{- if not .Values.otlpReceiver.networkPolicy.enabled }}
+Any pod that can route to that Service may post spans; the endpoint takes no
+credentials. Set otlpReceiver.networkPolicy to narrow it.
+{{- end }}
+{{- end }}
+
+{{- if and .Values.logForwarder.enabled .Values.logs.sink.loki.dagweaveHosted }}
+
+Expect one scary line from Vector on this install. The DaemonSet and the manager
+that serves the forwarder come up together, so Vector usually runs its startup
+healthcheck before the port is bound:
+
+  ERROR vector::topology::builder: msg="Healthcheck failed."
+    error=Failed to make HTTP(S) request: error trying to connect: tcp connect
+    error: Connection refused (os error 111) component_kind="sink"
+    component_type="loki" component_id=out
+
+Nothing is lost to it. That healthcheck runs once, at startup, and is advisory:
+the sink starts anyway, holds its batches and retries, and delivers them once the
+forwarder answers. What a real outage looks like is the same connection error
+repeating under "Retrying after error", which does not stop on its own.
+{{- end }}
+
+Check rollout:
+  kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "connector.fullname" . }}
+
+{{- if .Values.connectorConfig.create }}
+
+ConnectorConfig "{{ .Values.connectorConfig.name }}" points the connector at:
+  {{ .Values.connectorConfig.dagweaveEndpoint }}
+{{- else }}
+
+connectorConfig.create is false: apply your own ConnectorConfig to enrol.
+{{- end }}
+{{- if not .Values.enrollment.create }}
+
+enrollment.create is false: ensure an enrolment Secret named
+"{{ include "connector.enrollmentSecretName" . }}" exists in namespace {{ .Release.Namespace }}.
+{{- end }}
+
+Next steps:
+  1. Check the connector enrolled with Dagweave. ENROLLED reads True within a
+     minute or so:
+       kubectl get connectorconfig
+     If it reads False, REASON says why, and -o wide adds the fix:
+       kubectl get connectorconfig -o wide
+{{- if include "connector.renderArgoConnection" . }}
+  2. ArgoConnection "{{ .Values.argoConnection.name }}" lets it run workflows in:
+       {{ join ", " .Values.argoConnection.namespaces }}
+     Change that list with --set argoConnection.namespaces={...} and upgrade.
+{{- range $t := include "connector.targets" . | fromJsonArray }}
+{{- if $t.own }}
+     ArgoConnection "{{ $.Values.argoConnection.name }}-{{ $t.name }}" serves {{ $t.name }} on its own
+     features from targetNamespaces, so {{ $t.name }} is left off the list above.
+{{- end }}
+{{- end }}
+{{- else if not .Values.argoConnection }}
+  2. This upgrade kept the previous chart's values, which have no
+     argoConnection block, so the chart made no ArgoConnection. Upgrade again
+     with --reset-then-reuse-values in place of --reuse-values.
+{{- else if not .Values.argoConnection.create }}
+  2. argoConnection.create is false, so apply your own ArgoConnection. Every
+     run is refused until one serves its namespace.
+{{- else }}
+  2. The cluster already holds an ArgoConnection this release does not own, so
+     the chart left it alone and made none of its own. Delete that one and
+     upgrade if you want Helm to manage it.
+{{- end }}
+  3. If it does not enrol and the condition does not say why, the log will:
+       kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "connector.fullname" . }} | grep -i enrol

@@ -1,0 +1,70 @@
+{{- if .Values.otlpReceiver.enabled }}
+{{- if not .Values.features.status }}
+{{- fail "otlpReceiver.enabled is true but features.status is false; the receiver's durations ride on the per-node status the status feature reports, so with status off the connector would accept spans and report nothing. Turn features.status on, or turn the receiver off." }}
+{{- end }}
+{{- /* The connector's only listener. Cluster-internal and nothing else: no
+Ingress template exists, and the service type is written here and not taken
+from values, because the alternatives would publish an endpoint that takes no
+credentials. Reaching it needs a pod in this cluster, so no firewall rule moves
+and dagweave still cannot dial in. */}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "connector.fullname" . }}-otlp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "connector.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: otlp
+      port: {{ .Values.otlpReceiver.port }}
+      targetPort: otlp
+      protocol: TCP
+  selector:
+    {{- include "connector.podSelector" . | nindent 4 }}
+{{- if .Values.otlpReceiver.networkPolicy.enabled }}
+{{- if not .Values.otlpReceiver.networkPolicy.from }}
+{{- fail "otlpReceiver.networkPolicy.enabled is true but otlpReceiver.networkPolicy.from is empty; a policy selecting the connector with no allowed source would deny every span and leave the feature dead. List the peers that may export, or leave the policy off." }}
+{{- end }}
+---
+{{- /* Narrows who may export spans. Off by default: it does nothing at all on a
+CNI that does not enforce policy, which is worse than nothing because it reads
+like protection, and the selector matching "the Argo controller" is per-install.
+Selecting the connector pods denies every ingress this policy does not name, so
+the metrics and health ports are re-allowed below. */}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "connector.fullname" . }}-otlp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "connector.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "connector.podSelector" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        {{- toYaml .Values.otlpReceiver.networkPolicy.from | nindent 8 }}
+      ports:
+        - port: {{ .Values.otlpReceiver.port }}
+          protocol: TCP
+    # Unrestricted, as they are without a policy: probes come from the kubelet on
+    # an address no chart can know, scrapers come from wherever they run, and the
+    # log forwarder is reached by a Vector pod on every node in the cluster.
+    - ports:
+        - port: {{ .Values.probes.port }}
+          protocol: TCP
+        {{- if .Values.metrics.enabled }}
+        - port: {{ .Values.metrics.port }}
+          protocol: TCP
+        {{- end }}
+        {{- if .Values.logForwarder.enabled }}
+        - port: {{ .Values.logForwarder.port }}
+          protocol: TCP
+        {{- end }}
+{{- end }}
+{{- end }}

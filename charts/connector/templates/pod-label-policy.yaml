@@ -1,0 +1,109 @@
+{{- if .Values.podLabelGuard.enabled }}
+{{- /* ValidatingAdmissionPolicy is GA in admissionregistration.k8s.io/v1 at 1.30
+and the chart's floor is 1.25, so this is the one feature that can outrun the
+cluster it is installed on. The check is the version and not
+.Capabilities.APIVersions, which under `helm template` reports the kind missing
+even on a 1.33 cluster and would silently render nothing. Under `helm template`
+this version is helm's own built-in default and not any cluster's, so pass
+--kube-version to see what a given cluster would get. */}}
+{{- if not (semverCompare ">=1.30.0-0" .Capabilities.KubeVersion.Version) }}
+{{- fail (printf "podLabelGuard.enabled is true but Kubernetes here is %s. ValidatingAdmissionPolicy only reaches admissionregistration.k8s.io/v1 at 1.30, so on this cluster the policy would be an object the API server has no kind for, and the guard would be off while reading as on. Upgrade to 1.30 or leave podLabelGuard.enabled false. Under helm template the version is helm's built-in default, not a cluster's; pass --kube-version to check a particular one." .Capabilities.KubeVersion.Version) }}
+{{- end }}
+{{- if not .Values.podLabelGuard.allowedServiceAccounts }}
+{{- fail "podLabelGuard.enabled is true but podLabelGuard.allowedServiceAccounts is empty, which would reject every pod carrying the dagweave labels including the ones the Argo workflow-controller creates for a dagweave run, so no run would start a step. Name the controller's ServiceAccount as namespace/name, which is `kubectl -n <argo-namespace> get deploy workflow-controller -o jsonpath='{.spec.template.spec.serviceAccountName}'` and the namespace you ran that in." }}
+{{- end }}
+{{- $usernames := list }}
+{{- range $sa := .Values.podLabelGuard.allowedServiceAccounts }}
+{{- $parts := splitList "/" $sa }}
+{{- if or (ne (len $parts) 2) (not (index $parts 0)) (not (index $parts 1)) }}
+{{- fail (printf "podLabelGuard.allowedServiceAccounts entry %q is not namespace/name. Each entry becomes the username system:serviceaccount:<namespace>:<name> that the API server puts in request.userInfo, and an entry it cannot build matches nothing while looking like it does." $sa) }}
+{{- end }}
+{{- $usernames = append $usernames (printf "system:serviceaccount:%s:%s" (index $parts 0) (index $parts 1)) }}
+{{- end }}
+{{- /* dagweave stamps dagweave.io/workflow-id and dagweave.io/owner-id into the
+run manifest's podMetadata and the workflow-controller copies them onto the pods
+it creates. In dagweaveHosted mode Vector reads them off the pod and they become
+the Loki stream the run's logs are read back from, and nothing downstream
+corroborates them: the forwarder relays the batch without parsing it and
+dagweave's ingest does the same. So the label on the pod is
+the whole claim, and this is where it is worth checking.
+
+Not gated on logs.sink.loki.dagweaveHosted, though that is the only mode the
+labels are read in. Installing the policy first, watching nothing break, and
+then turning hosted logs on is the order an operator should be able to take. */}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "connector.fullname" . }}-pod-labels
+  labels:
+    {{- include "connector.labels" . | nindent 4 }}
+spec:
+  # Fail, so an expression that errors refuses the pod and does not admit it.
+  # Ignore would turn a bug here into a guard that silently is not running.
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        # pods/status is here because it is a way in, not for completeness: on
+        # 1.30 a merge patch through the status subresource sets metadata.labels
+        # and it sticks, so a pod could be created bare and stamped a second
+        # later. pods/ephemeralcontainers drops the
+        # same patch, so it is not listed.
+        resources: ["pods", "pods/status"]
+  variables:
+    - name: labels
+      expression: 'has(object.metadata.labels) ? object.metadata.labels : {}'
+    - name: oldLabels
+      expression: '(oldObject != null && has(oldObject.metadata.labels)) ? oldObject.metadata.labels : {}'
+    # True when this request is putting one of the labels there: absent before
+    # and present now, or present with a different value. Removing one, or
+    # leaving both alone, is not stamping, so an unrelated patch to a pod that
+    # already carries them passes, and so does every kubelet status update.
+    - name: stamping
+      expression: >-
+        ['dagweave.io/workflow-id', 'dagweave.io/owner-id'].exists(l,
+        l in variables.labels &&
+        (!(l in variables.oldLabels) || variables.oldLabels[l] != variables.labels[l]))
+  validations:
+    - expression: >-
+        !variables.stamping || request.userInfo.username in {{ toJson $usernames }}
+      message: >-
+        This pod sets dagweave.io/workflow-id or dagweave.io/owner-id, which decide
+        whose dagweave run its log lines are filed under. Only the ServiceAccounts in
+        the connector chart's podLabelGuard.allowedServiceAccounts may set them.
+      messageExpression: >-
+        request.userInfo.username + ' may not set dagweave.io/workflow-id or ' +
+        'dagweave.io/owner-id on a pod: those labels decide whose dagweave run its ' +
+        'log lines are filed under, and only the ServiceAccounts in the connector ' +
+        'chart podLabelGuard.allowedServiceAccounts may set them'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "connector.fullname" . }}-pod-labels
+  labels:
+    {{- include "connector.labels" . | nindent 4 }}
+spec:
+  policyName: {{ include "connector.fullname" . }}-pod-labels
+  validationActions:
+    - Deny
+{{- with include "connector.targetNames" . | fromJsonArray }}
+  {{- /* Scoped the same way the rest of the chart is, and for a reason of its
+  own: Vector's source carries the same namespace selector, so a forged label
+  outside this list is never tailed and never reaches a stream. Binding wider
+  would refuse pods in namespaces the connector has nothing to do with. Empty,
+  and it is every namespace, which is what Vector reads then too. Kubernetes
+  stamps kubernetes.io/metadata.name on every namespace itself since 1.22. */}}
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values:
+            {{- range $ns := . }}
+            - {{ $ns | quote }}
+            {{- end }}
+{{- end }}
+{{- end }}

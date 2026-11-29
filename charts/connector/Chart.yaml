@@ -1,0 +1,26 @@
+apiVersion: v2
+name: connector
+description: |
+  The dagweave connector, an in-cluster operator that connects Argo Workflows to a
+  dagweave server. Runs highly available by default (several replicas, a
+  PodDisruptionBudget, topology spread and anti-affinity) and grants RBAC per
+  enabled feature.
+type: application
+# The chart version. A release tag must equal it, prefixed with v.
+version: 0.17.0
+# No appVersion. It is the image tag installed when image.tag is empty, and only a release
+# build can name one: helm package --app-version stamps the tag that build pushed.
+keywords:
+  - argo
+  - argo-workflows
+  - operator
+  - dagweave
+  - connector
+home: https://github.com/dagweave/connector
+sources:
+  - https://github.com/dagweave/connector
+maintainers:
+  - name: dagweave
+kubeVersion: ">=1.25.0-0"
+annotations:
+  category: Integration

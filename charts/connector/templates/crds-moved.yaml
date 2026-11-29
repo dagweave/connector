@@ -1,0 +1,3 @@
+{{- if not .Values.crds.install }}
+{{- fail "crds.install=false is not supported: the CRDs install from the chart's crds/ directory so Helm establishes them before it renders the ConnectorConfig that needs them. Helm has no conditional for crds/, so use its own --skip-crds flag to manage them out of band." }}
+{{- end }}

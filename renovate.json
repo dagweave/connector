@@ -1,0 +1,105 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "dependencyDashboard": {
+    "enabled": true
+  },
+  "schedule": [
+    "before 5am on monday"
+  ],
+  "timezone": "Etc/UTC",
+  "semanticCommits": "enabled",
+  "semanticCommitType": "chore",
+  "prConcurrentLimit": 3,
+  "prHourlyLimit": 2,
+  "ignoreTests": false,
+  "packageRules": [
+    {
+      "description": "Nothing merges itself. Every bump waits for a human.",
+      "matchPackageNames": [
+        "*"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "One PR for the routine bumps.",
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "pin",
+        "digest"
+      ],
+      "groupName": "non-major"
+    },
+    {
+      "description": "Renovate does not manage the go directive. The compiler comes from flake.nix, whose dev shell exports GOTOOLCHAIN=local and whose flake.lock pins nixpkgs, so Renovate can neither read that version nor move it. go.mod and the flake have to agree, so raising go.mod alone fails every build in the dev shell with 'go.mod requires go >= X (running Y; GOTOOLCHAIN=local)'. To move Go, bump the nixpkgs input in flake.lock first, confirm the result with `nix develop --command go version`, then raise the directive by hand in the same PR.",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchDepNames": [
+        "go"
+      ],
+      "matchDepTypes": [
+        "golang"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Digest, patch and minor updates merge themselves once check.yml passes on the branch: test, lint, proto-drift and helm-lint, which run on a pull request and on a push to main or renovate/**. automergeType branch means no pull request is opened for a bump that passes; Renovate opens one only when a check goes red.",
+      "matchUpdateTypes": [
+        "digest",
+        "pin",
+        "patch",
+        "minor"
+      ],
+      "automerge": true,
+      "automergeType": "branch"
+    },
+    {
+      "description": "A major is a decision, not a bump.",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "automerge": false,
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "The Argo server the enrol test stands a cluster up on. No job in check.yml installs Argo, so a green check says nothing about this bump. make enrol-cluster-test proves it and has to be run by hand, so this update never merges itself.",
+      "matchDepNames": [
+        "argoproj/argo-workflows"
+      ],
+      "matchDatasources": [
+        "github-releases"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "connect v2 is a planned migration across this repo and the dagweave app. Both stay on v1 until it is scheduled.",
+      "matchPackageNames": [
+        "connectrpc.com/connect"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "enabled": false
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Two copies of one number that move together: the tag make k3d-up installs and the tag the enrol test enrols against. This is the Argo server version, not the go.mod client library dependency.",
+      "managerFilePatterns": [
+        "Makefile",
+        "hack/enrol-cluster-test.sh"
+      ],
+      "matchStrings": [
+        "ARGO_VERSION \\?= (?<currentValue>v[0-9][^\\s]*)",
+        "ENROL_TEST_ARGO_VERSION:-(?<currentValue>v[0-9][^}]*)\\}"
+      ],
+      "depNameTemplate": "argoproj/argo-workflows",
+      "datasourceTemplate": "github-releases"
+    }
+  ]
+}

@@ -1,0 +1,1274 @@
+// ConnectorService is the persistent, connector-initiated channel between an
+// enrolled connector and dagweave. Every RPC here is opened by the connector
+// (outbound only). dagweave pushes work down the Commands server-stream, the
+// connector pushes results up the ReportStatus client-stream, and Heartbeat
+// keeps the pair aware of liveness and serving topology.
+syntax = "proto3";
+
+package dagweave.connector.v1;
+
+import "dagweave/connector/v1/common.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/dagweave/connector/gen/dagweave/connector/v1;connectorv1";
+
+// ConnectorService carries the ongoing connector<->dagweave conversation.
+service ConnectorService {
+  // Commands is the outbound work channel. The connector opens it and holds it;
+  // dagweave streams Command messages down as work arrives. This inverts the
+  // usual direction (dagweave "pushes" to the cluster) while keeping every TCP
+  // connection connector-initiated. The stream stays open until either side
+  // closes it or the connection drops; the connector reconnects on drop.
+  rpc Commands(CommandStreamRequest) returns (stream Command);
+
+  // ReportStatus is the inbound result channel. The connector opens a client
+  // stream and sends StatusUpdate messages as workflows progress; dagweave
+  // returns a single ReportStatusAck when the connector half-closes. Batching
+  // many updates onto one stream keeps overhead low.
+  rpc ReportStatus(stream StatusUpdate) returns (ReportStatusAck);
+
+  // Heartbeat is a periodic liveness + topology ping. The connector reports the
+  // Argo instances it currently serves and their health; dagweave replies with
+  // its clock and any directives (e.g. a requested self-update). Absence of
+  // heartbeats is how dagweave detects a dead connector.
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+}
+
+// CommandStreamRequest opens the outbound command stream. It carries only the
+// caller's identity; the stream itself is the payload.
+message CommandStreamRequest {
+  // Identity returned by EnrollmentService.Enroll. Tells dagweave which
+  // connector is asking for work.
+  string connector_id = 1;
+
+  // Whether this stream sends a CommandReceipt for every Command it receives.
+  // When set, dagweave keeps a command on its queue until the receipt arrives
+  // and redelivers it if none ever does, so a command written into a socket the
+  // connector had already left survives instead of being deleted unread.
+  //
+  // It rides the stream request, not the connector's record, because it
+  // describes this session: the replica about to send is the one that needs the
+  // answer, and this is the message it already has in hand. A connector too old
+  // to set it keeps the delete-on-send behaviour it was written against, which
+  // loses a command in the same narrow window it always did. Waiting for a
+  // receipt that is never coming would park every one of its commands instead.
+  bool acks_commands = 2;
+
+  // Whether this connector understands FetchArtifact. dagweave refuses to mint
+  // an artifact capability against a stream that does not set it.
+  //
+  // It has to be asked for, because an unknown Command variant
+  // is not ignored here. The oneof decodes to a nil payload, falls past every
+  // branch to the executor, and comes back as
+  // "unsupported command payload <nil>" on a StatusUpdate carrying
+  // WORKFLOW_PHASE_ERROR. So without this flag every attempt to view an
+  // artifact against an older connector would put a spurious run error on the
+  // status channel and then wait out dagweave's timeout for a result that was
+  // never coming. With it, an older connector is simply never sent one.
+  //
+  // It rides the stream request, not the connector's record, for the same
+  // reason acks_commands does: it describes the binary on the other end of this
+  // session, and this is the message that already has it in hand.
+  bool serves_artifact_bytes = 3;
+
+  // Whether this stream wants a Keepalive command while it would otherwise sit
+  // idle. Between commands the stream carries no bytes, and the heartbeat is a
+  // separate unary call that never touches it, so a load balancer's idle
+  // timeout ends it.
+  //
+  // Asked for explicitly, for the reason serves_artifact_bytes is: an
+  // older connector decodes an unknown variant as a nil payload and reports it
+  // as a dispatch error.
+  bool wants_keepalive = 4;
+
+  // Whether this connector understands RenewArtifactLink. dagweave sends one
+  // only to a stream that set it, for the reason serves_artifact_bytes is asked
+  // for explicitly: an older connector decodes the unknown variant as a nil
+  // payload and reports it as a dispatch error. A stream that did not set it is
+  // told plainly that its connector cannot renew links, and nothing is sent.
+  bool renews_artifact_links = 5;
+
+  // Whether this connector understands RetryWorkflow and ResumeWorkflow. dagweave
+  // sends one only to a stream that set it, for the reason renews_artifact_links
+  // is asked for explicitly: an older connector decodes the unknown variant
+  // as a nil payload and reports a dispatch error. A stream that did not set it
+  // is told plainly that its connector cannot retry or resume, and nothing is
+  // sent.
+  bool controls_runs = 6;
+}
+
+// Command is one unit of work streamed down to the connector. Exactly one
+// payload variant is set. command_id lets the connector correlate the later
+// StatusUpdate(s) it emits back to the command that caused them.
+//
+// Design note: every apply/submit variant ships the already-compiled Argo
+// manifest as YAML bytes. The contract rides directly on Argo's own CRDs instead of
+// re-modelling WorkflowTemplate / Workflow / CronWorkflow in proto, so the
+// connector stays a thin apply-shim and never drifts from Argo's schema.
+message Command {
+  // Correlation id for this command. Echoed in StatusUpdate.command_id.
+  string command_id = 1;
+
+  // The work to perform. Exactly one field is set.
+  oneof payload {
+    // Create/update a WorkflowTemplate.
+    ApplyWorkflowTemplate apply_workflow_template = 2;
+
+    // Submit a Workflow for execution.
+    SubmitWorkflow submit_workflow = 3;
+
+    // Create/update a CronWorkflow.
+    ApplyCronWorkflow apply_cron_workflow = 4;
+
+    // Delete a previously applied resource.
+    DeleteResource delete_resource = 5;
+
+    // List existing Argo resource definitions in the target namespace so dagweave
+    // can import them. Unlike the variants above this is a read: the connector
+    // answers with a StatusUpdate whose list_result is set and whose command_id
+    // echoes this command.
+    ListResources list_resources = 6;
+
+    // Enumerate items in a connected data source (a DB table, an object bucket)
+    // so an author can pick a sample record for a test run. Like ListResources
+    // this is a read: the connector answers with a StatusUpdate whose
+    // list_source_items_result is set and whose command_id echoes this command.
+    ListSourceItems list_source_items = 7;
+
+    // Fetch one selected item's full field set from a connected data source. Like
+    // ListResources this is a read: the connector answers with a StatusUpdate
+    // whose get_source_item_result is set and whose command_id echoes this command.
+    GetSourceItem get_source_item = 8;
+
+    // Tail the connector's own log lines; answered on a StatusUpdate whose connector_logs_result is set.
+    GetConnectorLogs get_connector_logs = 9;
+
+    // Build the ServiceAccount a run executes as, plus its Role and RoleBinding.
+    // Carries no manifest bytes: dagweave names a permission template
+    // the operator wrote into their own Helm values and fills in its parameters,
+    // and the connector renders the rules from its own local copy. A template id
+    // the connector's menu does not have is refused.
+    EnsureRunIdentity ensure_run_identity = 10;
+
+    // Delete a run identity by name. Ownership references already remove it when
+    // the Workflow goes; this is the explicit path, for a caller that wants the
+    // identity gone before the Workflow is collected.
+    ReleaseRunIdentity release_run_identity = 11;
+
+    // Create the namespace a group's or a run's workloads live in. Like
+    // EnsureRunIdentity it carries no manifest: the name has to start with the
+    // prefix the operator put on their own ArgoConnection, and anything else is
+    // refused.
+    EnsureNamespace ensure_namespace = 12;
+
+    // Delete a dagweave-created namespace, taking everything in it. There is no
+    // ownerReference that can do this: a namespace cannot be made the child of
+    // anything, so the delete is always somebody's explicit act.
+    ReleaseNamespace release_namespace = 13;
+
+    // Put one file somebody attached to a run into your own object
+    // store, and answer with the key it landed under. The first variant that
+    // writes anywhere other than the Kubernetes API, which is why the message
+    // carries no location of any kind.
+    UploadRunArtifact upload_run_artifact = 14;
+
+    // Read one artifact this run already produced and hand the bytes back, so
+    // dagweave can serve them under headers it chose, not the store's.
+    // Like ListResources this is a read: the connector answers with a
+    // StatusUpdate whose fetch_artifact_result is set and whose command_id
+    // echoes this command.
+    FetchArtifact fetch_artifact = 15;
+
+    // Bytes on an idle stream, so a load balancer with an HTTP idle timeout does
+    // not end it between commands. Sent only to a stream that set
+    // wants_keepalive. The connector sends no receipt and no reply for it.
+    Keepalive keepalive = 16;
+
+    // Sign a fresh download link for one artifact this run already produced.
+    // Sent only to a stream that set renews_artifact_links. The connector answers
+    // with a StatusUpdate whose renew_artifact_link_result is set and whose
+    // command_id echoes this command.
+    RenewArtifactLink renew_artifact_link = 17;
+
+    // Retry a failed run on its own Workflow, the way `argo retry` does. Sent
+    // only to a stream that set controls_runs. Acknowledged on apply_result like
+    // the apply variants.
+    RetryWorkflow retry_workflow = 18;
+
+    // Resume a suspended run, the way `argo resume` does. Sent only to a stream
+    // that set controls_runs. Acknowledged on apply_result.
+    ResumeWorkflow resume_workflow = 19;
+
+    // Read the Kubernetes events of one workflow pod. Sent only to a connector
+    // whose served instance reports the podEvents feature. The connector answers
+    // with a StatusUpdate whose pod_events_result is set and whose command_id
+    // echoes this command.
+    GetPodEvents get_pod_events = 20;
+
+    // Read Argo's workflow archive through argo-server. Sent only to a connector
+    // whose served instance reports the archive feature. The connector answers
+    // with a StatusUpdate whose list_archived_workflows_result is set and whose
+    // command_id echoes this command.
+    ListArchivedWorkflows list_archived_workflows = 21;
+  }
+}
+
+// Keepalive carries nothing. See Command.keepalive and StatusUpdate.keepalive.
+message Keepalive {}
+
+// ApplyWorkflowTemplate applies (server-side create-or-update) a
+// WorkflowTemplate manifest to the target.
+message ApplyWorkflowTemplate {
+  // Where to apply it.
+  ResourceTarget target = 1;
+
+  // The compiled WorkflowTemplate manifest, serialised as YAML. Applied to the
+  // cluster verbatim by the connector.
+  bytes manifest_yaml = 2;
+}
+
+// SubmitWorkflow creates a Workflow object to start a run.
+message SubmitWorkflow {
+  // Where to submit it.
+  ResourceTarget target = 1;
+
+  // The compiled Workflow manifest, serialised as YAML.
+  bytes manifest_yaml = 2;
+
+  // Name of the run identity an EnsureRunIdentity already built for this run.
+  // The connector patches its ownerReferences to point at the created Workflow,
+  // so Kubernetes collects the identity when the run goes. Empty leaves the
+  // Workflow on whatever ServiceAccount its manifest or the namespace default
+  // gives it, which is every submit until run identity is turned on.
+  string run_identity_name = 3;
+
+  // Who or what started this run, as annotations and labels under the reserved
+  // dagweave.com/ prefix. The connector writes them onto the Workflow's own
+  // metadata and refuses a manifest that carries a dagweave.com/ key anywhere
+  // else, or one at the top level whose value differs from these, so an
+  // admission policy can trust those keys on any Workflow the connector created.
+  // Empty from a dagweave too old to send them, and the Workflow goes as before.
+  map<string, string> run_annotations = 4;
+  map<string, string> run_labels = 5;
+}
+
+// ApplyCronWorkflow applies (create-or-update) a CronWorkflow manifest.
+message ApplyCronWorkflow {
+  // Where to apply it.
+  ResourceTarget target = 1;
+
+  // The compiled CronWorkflow manifest, serialised as YAML.
+  bytes manifest_yaml = 2;
+}
+
+// DeleteResource removes a previously applied resource.
+message DeleteResource {
+  // Where the resource lives.
+  ResourceTarget target = 1;
+
+  // Identifies the object to delete. Only apiVersion, kind and metadata.name
+  // (plus namespace) are required; a full manifest is accepted so the same
+  // compiled bytes that apply can be replayed to delete.
+  bytes manifest_yaml = 2;
+}
+
+// RetryWorkflow restarts the failed or errored nodes of a finished Workflow in
+// place. It is a command rather than a manifest because Argo's retry rewrites
+// the Workflow's node status and deletes the failed nodes' pods, neither of which
+// a server-side apply of the spec can do.
+message RetryWorkflow {
+  // Where the Workflow lives.
+  ResourceTarget target = 1;
+
+  // metadata.name of the Workflow to retry.
+  string workflow_name = 2;
+
+  // Also restart nodes that succeeded, those matching node_field_selector.
+  bool restart_successful = 3;
+
+  // Argo field selector (for example "displayName=build") choosing which
+  // succeeded nodes to restart. Meaningful only with restart_successful.
+  string node_field_selector = 4;
+}
+
+// ResumeWorkflow clears spec.suspend and marks every suspend node that is
+// waiting as succeeded, which is what `argo resume` does. A command because the
+// node half is a write to the Workflow's status.
+message ResumeWorkflow {
+  // Where the Workflow lives.
+  ResourceTarget target = 1;
+
+  // metadata.name of the Workflow to resume.
+  string workflow_name = 2;
+
+  // Argo field selector. When set, only the matching suspended nodes are resumed
+  // and spec.suspend is left alone.
+  string node_field_selector = 3;
+}
+
+// GetPodEvents asks for the core/v1 Events whose involved object is one pod.
+message GetPodEvents {
+  // Names the namespace the pod is in. The connector refuses a namespace it
+  // does not serve, or one whose status feature is off.
+  ResourceTarget target = 1;
+
+  // metadata.name of the pod. For a workflow node this is the pod name Argo
+  // records for the node, which is the node id on current Argo versions.
+  string pod_name = 2;
+}
+
+// PodEvent is one Kubernetes event.
+message PodEvent {
+  // Normal or Warning, as the event says.
+  string type = 1;
+  string reason = 2;
+  string message = 3;
+
+  // How many times the event repeated.
+  int32 count = 4;
+
+  google.protobuf.Timestamp first_seen = 5;
+  google.protobuf.Timestamp last_seen = 6;
+}
+
+// PodEventsResult is the connector's answer to GetPodEvents, carried on a
+// StatusUpdate (pod_events_result) correlated by command_id.
+message PodEventsResult {
+  // Oldest first. Empty when the pod has none.
+  repeated PodEvent events = 1;
+
+  // Set when the read failed or was refused. Never carries cluster credentials.
+  string error = 2;
+}
+
+// ListArchivedWorkflows asks for workflows Argo kept in its archive, which only
+// argo-server serves.
+message ListArchivedWorkflows {
+  // A namespace narrows the read to that namespace. With none, the connector
+  // reads every namespace it serves with the status feature on.
+  ResourceTarget target = 1;
+
+  // Keep only workflows whose name starts with this. Empty keeps all.
+  string name_prefix = 2;
+
+  // At most this many workflows, newest first. Zero lets the connector pick.
+  int32 limit = 3;
+}
+
+// ListArchivedWorkflowsResult is the connector's answer to ListArchivedWorkflows,
+// carried on a StatusUpdate (list_archived_workflows_result) correlated by
+// command_id.
+message ListArchivedWorkflowsResult {
+  // One report per archived workflow, in the shape the live watch sends, nodes
+  // included, so dagweave files it the way it files any run it did not start.
+  repeated StatusUpdate workflows = 1;
+
+  // Set when the read failed or was refused.
+  string error = 2;
+}
+
+// ListResources asks the connector to enumerate importable Argo resource
+// definitions in the target namespace. Unlike the apply/submit variants this is
+// a read: the connector answers with a StatusUpdate whose list_result is set and
+// whose command_id echoes this command.
+//
+// The enumeration is paged, on the same cursor idiom as ListSourceItems: send an
+// empty cursor for the first page, then send back the next_cursor the previous
+// page returned until it comes back empty. A caller that reads only the first
+// page sees a namespace's first page, not its whole contents.
+message ListResources {
+  // Which cluster/namespace to enumerate.
+  ResourceTarget target = 1;
+
+  // Opaque page cursor; empty for the first page. Echoed back as next_cursor.
+  //
+  // Its format belongs to the connector alone and will change without notice:
+  // it carries which kind the enumeration is partway through as well as the
+  // Kubernetes continue token, and the connector refuses one it did not issue
+  // for this target rather than answering from the wrong place.
+  string cursor = 2;
+}
+
+// EnsureRunIdentity asks the connector to create (or reconcile) the identity one
+// run executes as: a ServiceAccount, a Role rendered from the operator's own
+// permission template, and a RoleBinding joining them. There is no manifest
+// field, and none will be added. dagweave chooses among
+// things the operator already installed; it cannot describe a new permission.
+message EnsureRunIdentity {
+  // Which cluster/namespace. The identity is created in target.namespace, which
+  // must be the namespace the Workflow will run in: ownerReferences cannot cross
+  // a namespace boundary, so anything else would be collected immediately.
+  ResourceTarget target = 1;
+
+  // metadata.name for all three objects. dagweave derives it from the run.
+  string name = 2;
+
+  // Which entry on the connector's own permission menu to render. An id the
+  // connector does not hold is refused with a message naming the id, never
+  // silently downgraded to fewer permissions.
+  string template_id = 3;
+
+  // The answers to that template's parameter schema. Values only; the connector
+  // validates them against its local copy of the schema.
+  map<string, string> params = 4;
+
+  // Labels stamped on all three objects, so an operator can find and reap them
+  // with kubectl alone when dagweave is unreachable. The connector adds its own
+  // dagweave.io/* labels on top and those win.
+  map<string, string> labels = 5;
+
+  // Absolute deadline after which an orphaned identity may be deleted by the
+  // connector's sweep. Zero means the sweep never reaps it on age alone.
+  int64 ttl_seconds = 6;
+
+  // The run this identity belongs to. The sweep uses it to find the Workflow that
+  // should own these objects when the connector died between create and submit.
+  string run_id = 7;
+}
+
+// ReleaseRunIdentity deletes a previously ensured identity by name.
+message ReleaseRunIdentity {
+  // Where the identity lives.
+  ResourceTarget target = 1;
+
+  // metadata.name shared by the ServiceAccount, Role and RoleBinding.
+  string name = 2;
+}
+
+// EnsureNamespace asks the connector to create (or reconcile) a namespace
+// dagweave owns the lifecycle of. Creating and deleting namespaces is
+// cluster-scoped and cannot be narrowed by resourceNames, so it sits behind its
+// own feature gate and behind a name prefix the operator writes onto their own
+// ArgoConnection. dagweave picks a name under that prefix; it cannot reach one
+// outside it.
+message EnsureNamespace {
+  // target.namespace is the name to create. There is nothing else to route on:
+  // the namespace does not exist yet, so the ArgoConnection is found by
+  // argo_instance_id and its prefix, not by its namespace list.
+  ResourceTarget target = 1;
+
+  // Labels stamped on the namespace, on top of the connector's own dagweave.io/*
+  // ones. The connector's win: they are what an operator selects on with kubectl
+  // when dagweave is unreachable, so a command must not be able to shift them.
+  map<string, string> labels = 2;
+
+  // Absolute deadline after which the connector's sweep may delete the namespace
+  // even with dagweave gone. Zero leaves it to the explicit delete alone, which
+  // means an offline connector can strand it, so dagweave always sets one.
+  int64 ttl_seconds = 3;
+
+  // The group this namespace belongs to, for a per-group namespace. Stamped as
+  // dagweave.io/group-id.
+  string group_id = 4;
+
+  // The run this namespace belongs to, for a per-run namespace. Stamped as
+  // dagweave.io/run-id.
+  string run_id = 5;
+}
+
+// ReleaseNamespace deletes a namespace dagweave created, and with it everything
+// inside. The connector refuses a namespace it did not create: no dagweave.io/owner
+// label, or a name outside the operator's prefix, is refused, not deleted.
+message ReleaseNamespace {
+  // target.namespace is the name to delete.
+  ResourceTarget target = 1;
+}
+
+// UploadRunArtifact puts one attached file into your own object store
+// so a run can consume it as an input artifact, and answers with the key it
+// wrote. dagweave sets that key on the workflow's artifact argument; the bytes
+// never come back through here.
+//
+// There is no location on this message, and none will be added. No bucket, no endpoint, no key, no prefix, no credential. The store
+// comes from the artifactRepoRef Secret the operator wrote in their own cluster,
+// and the connector builds the key itself, so a compromised control plane
+// chooses the bytes and the leaf filename and nothing else. A destination field
+// here would be docs/security.md's SSRF argument with the arrow reversed:
+// somebody else's cluster, spending somebody else's credentials, writing to a
+// host of the attacker's choosing.
+//
+// One file per command, and the bytes ride the command. That puts the ceiling at
+// dagweave's connectorSendMaxBytes, 4 MiB, so the connector refuses content over
+// 3 MiB by name: connect-go throws an over-large message away whole instead of
+// truncating it, and the transport error it raises instead names no file, no
+// size and no limit.
+message UploadRunArtifact {
+  // Which cluster/namespace the run will execute in. It picks the ArgoConnection
+  // whose artifactRepoRef Secret holds the store's credentials, and it becomes a
+  // segment of the key, so a namespace that is not a valid Kubernetes name is
+  // refused.
+  ResourceTarget target = 1;
+
+  // The file's leaf name, and nothing else. A name carrying a slash, a
+  // backslash, "." or ".." or a C0 byte or DEL is refused, not cleaned
+  // up: rewriting somebody's filename stores their file under a name they did
+  // not choose and cannot find.
+  string filename = 2;
+
+  // The file itself, verbatim. Bytes rather than a string, which is the whole
+  // difference from the raw-artifact path this grew out of: that one rides the
+  // Workflow manifest through JSON and cannot carry a byte that is not valid
+  // UTF-8.
+  bytes content = 3;
+}
+
+// UploadRunArtifactResult is the connector's answer to an UploadRunArtifact
+// command, carried on a StatusUpdate (upload_run_artifact_result) correlated by
+// command_id. A key arrives only once the store has acknowledged the whole
+// object, so an error here means nothing was written and there is nothing for a
+// workflow to find half-finished.
+message UploadRunArtifactResult {
+  // True when the object is in the store, complete.
+  bool ok = 1;
+
+  // Non-empty failure reason when ok is false; bucket and key are then empty.
+  // The feature being off, the connection having no artifactRepoRef, a refused
+  // filename, an oversized file and the store's own refusal all land here in
+  // full, because each one is fixed by something the operator or the caller owns.
+  string error = 2;
+
+  // Bucket the object landed in, read from the operator's Secret. dagweave
+  // records it; it never chose it.
+  string bucket = 3;
+
+  // Key the object landed under: uploads/{namespace}/{uuid}/{filename}, the same
+  // shape Argo's own server writes. This is the value dagweave sets on the
+  // workflow's artifact argument.
+  string key = 4;
+}
+
+// FetchArtifact reads one object out of your store and sends the bytes
+// up, so dagweave can serve them itself under a Content-Type and a CSP it chose.
+// A presigned redirect cannot carry either header, which is why this command
+// exists.
+//
+// This message names a location, and UploadRunArtifact does not.
+// The difference is that the connector cannot derive this one: a key belongs to
+// a run, and the run's Workflow is usually collected long before anyone opens
+// the artifact, so re-reading it from the cluster would work only for runs that
+// have not been cleaned up yet. What bounds the read instead is the credential.
+// It comes from the operator's own artifactRepoRef Secret and reaches only their
+// artifact store, the same objects every workflow they run already writes and
+// reads. dagweave checks twice that the bucket and key are ones this run
+// reported, but both checks are on its side of the perimeter, so the honest
+// statement of the residual risk is this: a control plane that has been taken
+// over can read any object those credentials can reach. An operator who will not
+// accept that turns the artifacts feature off, and this command is refused.
+message FetchArtifact {
+  // Which cluster/namespace the run executed in. It picks the ArgoConnection
+  // whose artifactRepoRef Secret holds the store's credentials.
+  ResourceTarget target = 1;
+
+  // Bucket the object lives in, as this connector reported it on the run's
+  // ArtifactRef. Empty falls back to the connection's own configured bucket.
+  string s3_bucket = 2;
+
+  // Object key within the bucket, likewise as reported on the ArtifactRef.
+  string s3_key = 3;
+
+  // Biggest object the caller will accept, in bytes. The connector HEADs first
+  // and refuses anything larger without reading a byte, which matters more than
+  // it looks: this result travels up ReportStatus, and a StatusUpdate over
+  // dagweave's read limit is discarded whole by connect-go with an error that
+  // names nothing. Sending an oversized artifact would not fail the fetch, it
+  // would break the status stream carrying every run on the cluster. The
+  // connector clamps this to its own ceiling, so a caller asking for a gigabyte
+  // gets the ceiling, and the request is refused.
+  uint64 max_bytes = 4;
+}
+
+// FetchArtifactResult is the connector's answer to a FetchArtifact command,
+// carried on a StatusUpdate (fetch_artifact_result) correlated by command_id.
+message FetchArtifactResult {
+  // True when content below is the whole object.
+  bool ok = 1;
+
+  // Why the read was refused, when ok is false; content is then empty.
+  //
+  // The gate refusals say exactly what happened, because each one names a value
+  // the operator owns and has to go and change: the feature being off, the
+  // connection having no artifactRepoRef, the object being over the cap. The
+  // store's own failure does not. A minio error quotes the endpoint URL it
+  // dialled, and that host is the one fact on this path that has never crossed
+  // the perimeter: dagweave supplies the bucket and key but has never been told
+  // where the store is. So a store error is flattened to a fixed string here and
+  // the detail stays in the connector's local log, the same split
+  // internal/source draws for the same reason. dagweave loses nothing by it: its
+  // artifact handler answers the browser with one generic sentence whatever
+  // arrives here.
+  string error = 2;
+
+  // The object, verbatim. One field rather than a chunked stream because the
+  // channel was measured for it: 20 MiB rides a StatusUpdate intact at 0.058%
+  // framing overhead, and dagweave sized its read limit at 24 MiB to leave room.
+  // The cost is heap, not bandwidth: a message is buffered whole on both sides.
+  bytes content = 3;
+}
+
+// RenewArtifactLink asks for a new presigned download URL for one object. The
+// link a run recorded is signed for an hour and is dead long before anyone
+// opens an old run. Signing is a local computation over the operator's read
+// credentials, so the answer needs no read of the object's bytes.
+message RenewArtifactLink {
+  // Which cluster/namespace the run executed in; picks the ArgoConnection whose
+  // artifactRepoRef Secret holds the store's credentials.
+  ResourceTarget target = 1;
+
+  // Bucket and key as this connector reported them on the run's ArtifactRef.
+  // Empty bucket falls back to the connection's own configured bucket.
+  string s3_bucket = 2;
+  string s3_key = 3;
+}
+
+// RenewArtifactLinkResult is the connector's answer to a RenewArtifactLink
+// command, carried on a StatusUpdate (renew_artifact_link_result) correlated by
+// command_id.
+message RenewArtifactLinkResult {
+  // True when url below is a fresh link.
+  bool ok = 1;
+
+  // Why no link was signed, when ok is false. Gate refusals are relayed in full
+  // for the reason FetchArtifactResult.error is; anything from the store is
+  // flattened to a fixed string.
+  string error = 2;
+
+  // The new presigned GET URL.
+  string url = 3;
+
+  // When the signature runs out, in unix seconds.
+  int64 expires_at_unix = 4;
+}
+
+// SourceRef names which connected data source a read command addresses. The
+// connector resolves source_id to a locally-held credential (a k8s Secret) at
+// read time; the ref carries no credential material (Option A of the data-source
+// design). source_type is a redundant hint; the connector is authoritative.
+message SourceRef {
+  // Cluster/namespace routing, reused verbatim from the apply/list commands.
+  ResourceTarget target = 1;
+
+  // dagweave-assigned source id; the connector maps it to a local Secret.
+  string source_id = 2;
+
+  // "postgres" | "s3". A hint only; the connector's registry is authoritative.
+  string source_type = 3;
+}
+
+// ListSourceItems asks the connector to enumerate a bounded, paged set of items
+// from a connected data source. Like ListResources this is a read: the connector
+// answers with a StatusUpdate whose list_source_items_result is set and whose
+// command_id echoes this command.
+message ListSourceItems {
+  // Which source to enumerate.
+  SourceRef source = 1;
+
+  // Opaque page cursor; empty for the first page. Echoed back as next_cursor.
+  string cursor = 2;
+
+  // A bound filter value only, never raw SQL (see the data-source design §4.2).
+  // No v1 driver implements it: a non-empty value is refused with an error,
+  // before the source Secret is resolved, and is not ignored.
+  string query = 3;
+}
+
+// GetSourceItem fetches one selected item's full field set from a connected data
+// source. Like ListResources this is a read: the connector answers with a
+// StatusUpdate whose get_source_item_result is set and whose command_id echoes
+// this command.
+message GetSourceItem {
+  // Which source the item lives in.
+  SourceRef source = 1;
+
+  // Opaque item key echoed from a prior ListSourceItems preview. The connector
+  // treats it as opaque data bound as a parameter, never interpolated.
+  string item_id = 2;
+}
+
+// GetConnectorLogs asks for a tail of the connector's own recent log lines.
+message GetConnectorLogs {
+  // Trailing lines wanted; 0 means the connector's default. The connector caps it.
+  uint32 tail_lines = 1;
+}
+
+// GetConnectorLogsResult answers GetConnectorLogs, correlated by command_id.
+message GetConnectorLogsResult {
+  // The trailing lines, oldest first. Empty with an empty error means nothing logged yet.
+  repeated string lines = 1;
+
+  // True when the buffer dropped older lines, so a reader knows the tail is partial.
+  bool truncated = 2;
+
+  // Pod that produced these lines, so a reader knows which replica answered.
+  string pod_name = 3;
+
+  // Non-empty if the connector could not answer; lines is then empty.
+  string error = 4;
+}
+
+// StatusUpdate is one progress report about a workflow, streamed up to dagweave
+// on the ReportStatus client stream. dagweave stores these so the
+// dagweave UI is fast without round-tripping to the cluster.
+message StatusUpdate {
+  // Optional correlation back to the Command that started this workflow. Empty
+  // for workflows that were not initiated by a dagweave command (e.g. runs
+  // started directly in Argo that the connector still reports on).
+  string command_id = 1;
+
+  // Which workflow this update is about.
+  WorkflowRef workflow_ref = 2;
+
+  // Current overall phase.
+  WorkflowPhase phase = 3;
+
+  // Short human-readable status message (e.g. a failure reason).
+  string message = 4;
+
+  // When the workflow started running. Unset until it leaves PENDING.
+  google.protobuf.Timestamp started_at = 5;
+
+  // When the workflow reached a terminal phase. Unset while still running.
+  google.protobuf.Timestamp finished_at = 6;
+
+  // Free-form progress indicator as reported by Argo (e.g. "3/5" nodes done).
+  string progress = 7;
+
+  // Per-node summaries. May be a subset (e.g. only changed nodes) on
+  // incremental updates.
+  repeated NodeStatus nodes = 8;
+
+  // References to output artifacts produced so far. References only; the bytes
+  // stay in your storage.
+  repeated ArtifactRef artifacts = 9;
+
+  // References to node logs. References only; log bytes are fetched out-of-band.
+  repeated LogRef logs = 10;
+
+  // Set only when this update is the reply to a ListResources command (a read,
+  // not a workflow status). When present, command_id correlates to that command
+  // and the workflow_ref/phase/node fields are unset.
+  ListResourcesResult list_result = 11;
+
+  // Set only when this update is the connector's acknowledgement of an
+  // ApplyWorkflowTemplate, ApplyCronWorkflow, or DeleteResource command (a
+  // mutation, not a workflow status). When present, command_id correlates to that
+  // command and the workflow_ref/phase/node fields are unset. It lets dagweave
+  // wait for the apply/delete to actually take effect on the target and record
+  // real install status instead of assuming the fire-and-forget command succeeded.
+  ApplyResourceResult apply_result = 12;
+
+  // Set only when this update is the reply to a ListSourceItems command (a read
+  // of a connected data source, not a workflow status). When present, command_id
+  // correlates to that command and the workflow_ref/phase/node fields are unset.
+  ListSourceItemsResult list_source_items_result = 13;
+
+  // Set only when this update is the reply to a GetSourceItem command (a read of
+  // one selected item, not a workflow status). When present, command_id correlates
+  // to that command and the workflow_ref/phase/node fields are unset.
+  GetSourceItemResult get_source_item_result = 14;
+
+  // Set only when this update answers a GetConnectorLogs command; other fields are then unset.
+  GetConnectorLogsResult connector_logs_result = 15;
+
+  // Set only when this update acknowledges an EnsureRunIdentity or
+  // ReleaseRunIdentity command. dagweave blocks the dispatch on it: a Workflow
+  // naming a ServiceAccount that does not exist yet is rejected at admission.
+  RunIdentityResult run_identity_result = 16;
+
+  // Set only when this update acknowledges an EnsureNamespace or
+  // ReleaseNamespace command. dagweave blocks a per-run dispatch on the create,
+  // for the same reason it blocks on the identity: the namespace has to be there
+  // before the Workflow naming it is submitted.
+  NamespaceResult namespace_result = 17;
+
+  // Set only when this update answers an UploadRunArtifact command. dagweave
+  // blocks the dispatch on it too: the key is the location the workflow's
+  // artifact argument is missing, and Argo refuses a Workflow whose artifact has
+  // none at admission.
+  UploadRunArtifactResult upload_run_artifact_result = 18;
+
+  // Set only when this update acknowledges that a Command arrived, before the
+  // connector has done anything about it. It is the transport ack dagweave's
+  // queue needs; every result field above is an outcome ack, and the two answer
+  // different questions.
+  CommandReceipt command_receipt = 19;
+
+  // Set only when this update answers a FetchArtifact command. It is the one
+  // result field that carries bulk, so it is also the one that decides how big
+  // a StatusUpdate this stream ever has to read.
+  FetchArtifactResult fetch_artifact_result = 20;
+
+  // The trace the workflow's own span is in, off the workflows.argoproj.io/trace-id
+  // annotation Argo's controller stamps. It is what lets a trace link open the
+  // trace itself instead of a search for it. Empty until the controller has
+  // stamped it, and from a connector too old to read it.
+  string trace_id = 21;
+
+  // The workflow's own output parameters (status.outputs.parameters), sent in
+  // full on every report once Argo has any. Empty until then, and always empty
+  // from a connector too old to read them.
+  repeated OutputParameter output_parameters = 22;
+
+  // Each node's output parameters, one entry per node that has any. Like nodes,
+  // the whole set goes on every report, not only what changed.
+  repeated NodeOutputs node_outputs = 23;
+
+  // Set alone, on a ReportStatus stream that has had nothing to send for a
+  // while, so a load balancer's idle timeout does not end it. dagweave skips it
+  // and leaves it out of the accepted count. The connector sends one only after
+  // the Commands stream has delivered a Keepalive, which is how it knows the
+  // server on the other end understands this field.
+  Keepalive keepalive = 24;
+
+  // Set only when this update answers a RenewArtifactLink command.
+  RenewArtifactLinkResult renew_artifact_link_result = 25;
+
+  // Set only when this update answers a GetPodEvents command.
+  PodEventsResult pod_events_result = 26;
+
+  // Set only when this update answers a ListArchivedWorkflows command.
+  ListArchivedWorkflowsResult list_archived_workflows_result = 27;
+
+  // The uid of the Workflow that owns this one, off its ownerReferences, when a
+  // step of another Workflow created it with setOwnerReference. It is what lets
+  // dagweave show the run as that run's child. Empty for a Workflow nothing owns,
+  // and from a connector too old to read it.
+  string parent_workflow_uid = 28;
+}
+
+// OutputParameter is one output parameter as Argo recorded it, after the
+// connector has capped its size and dropped anything that looks like a secret.
+message OutputParameter {
+  string name = 1;
+
+  // The value, cut to the connector's cap when truncated is set, and empty when
+  // redacted is set.
+  string value = 2;
+
+  // The value was longer than the cap and has been cut.
+  bool truncated = 3;
+
+  // The name or the value looked like a credential, so the value was not sent.
+  bool redacted = 4;
+}
+
+// NodeOutputs is the output parameters of one workflow node.
+message NodeOutputs {
+  // Argo node id, the same id NodeStatus.id carries.
+  string node_id = 1;
+
+  repeated OutputParameter parameters = 2;
+}
+
+// CommandReceipt is the connector saying a Command reached it, carried on a
+// StatusUpdate (command_receipt) correlated by command_id. It says nothing about
+// the work: presence is the whole message, and the outcome acks (apply_result,
+// run_identity_result, namespace_result, upload_run_artifact_result) are what
+// report whether the cluster took it.
+//
+// It exists because a successful Send is not delivery. A write into a connection
+// the peer has already gone from succeeds locally and is read by nobody, so
+// dagweave deleting the queued row on a Send that returned nil loses the command
+// outright when a connector reconnects at the wrong moment. A receipt from the
+// connector's own process is the one piece of evidence the sending side cannot
+// manufacture for itself.
+//
+// It is sent as soon as the message is decoded, ahead of any of the work. The
+// connector holds no durable inbox, so "I have taken this on" is a promise it
+// cannot honestly make; what it can say is that the bytes crossed the perimeter
+// into a live reader, which is what the successful Send was standing in for.
+message CommandReceipt {}
+
+// ListResourcesResult is the connector's answer to a ListResources command,
+// carried on a StatusUpdate (list_result) correlated by command_id. It lists one
+// page of the importable resource definitions found in the target namespace as
+// verbatim YAML, the same bytes dagweave's decompiler consumes on the
+// git-import path.
+message ListResourcesResult {
+  // One enumerated resource definition.
+  message Item {
+    // Argo kind: "WorkflowTemplate" or "CronWorkflow".
+    string kind = 1;
+
+    // metadata.name.
+    string name = 2;
+
+    // metadata.namespace.
+    string namespace = 3;
+
+    // The full resource manifest, serialised as YAML.
+    bytes manifest_yaml = 4;
+  }
+
+  // The definitions found on this page. Empty (with empty error and empty
+  // next_cursor) means the namespace had none.
+  repeated Item items = 1;
+
+  // Non-empty if the connector could not list (e.g. RBAC denied, or a cursor it
+  // will not answer). When set, items is empty and dagweave surfaces this to the
+  // caller.
+  string error = 2;
+
+  // Opaque cursor for the next page; empty when the enumeration is exhausted.
+  // Non-empty only when this page filled, so a caller loops on this field rather
+  // than on how many items arrived.
+  string next_cursor = 3;
+}
+
+// ApplyResourceResult is the connector's acknowledgement of an apply or delete
+// command (ApplyWorkflowTemplate / ApplyCronWorkflow / DeleteResource), carried on
+// a StatusUpdate (apply_result) correlated by command_id. It reports whether the
+// mutation actually took effect on the target so dagweave records real install
+// status instead of assuming the fire-and-forget command succeeded.
+message ApplyResourceResult {
+  // True if the apply/delete succeeded on the target.
+  bool ok = 1;
+
+  // Non-empty failure reason when ok is false (e.g. the cluster rejected the
+  // manifest or the submit feature is disabled on the target). Empty when ok.
+  string error = 2;
+
+  // Argo kind of the resource ("WorkflowTemplate" or "CronWorkflow"). May be empty
+  // on a failure that never resolved the object.
+  string kind = 3;
+
+  // metadata.name of the resource applied or deleted. May be empty on failure.
+  string name = 4;
+
+  // metadata.namespace of the resource. May be empty on failure.
+  string namespace = 5;
+
+  // What the connector did: "created", "updated" or "deleted". Empty on failure.
+  string action = 6;
+}
+
+// RunIdentityResult is the connector's acknowledgement of an EnsureRunIdentity or
+// ReleaseRunIdentity command, carried on a StatusUpdate (run_identity_result)
+// correlated by command_id.
+message RunIdentityResult {
+  // True if the three objects exist as asked (or are gone, for a release).
+  bool ok = 1;
+
+  // Non-empty failure reason when ok is false. A Kubernetes escalation-prevention
+  // refusal lands here in full, because "the connector does not itself hold the
+  // permission you asked it to grant" is the answer an operator needs, and the
+  // fix is a Helm value they own.
+  string error = 2;
+
+  // metadata.name shared by the three objects.
+  string name = 3;
+
+  // Namespace they were created in.
+  string namespace = 4;
+
+  // The value to stamp on the Workflow's spec.serviceAccountName. Empty on
+  // failure and on a release.
+  string service_account_name = 5;
+
+  // The PolicyRules the connector actually rendered and applied, one line per
+  // rule. dagweave audits these as well as the template id: a failed run's
+  // permissions are gone by the time anyone investigates.
+  repeated string rendered_rules = 6;
+}
+
+// NamespaceResult is the connector's acknowledgement of an EnsureNamespace or
+// ReleaseNamespace command, carried on a StatusUpdate (namespace_result)
+// correlated by command_id.
+message NamespaceResult {
+  // True if the namespace exists as asked, or if a delete was accepted.
+  bool ok = 1;
+
+  // Non-empty failure reason when ok is false. A name outside the operator's
+  // prefix, a namespace the connector did not create, and the feature being off
+  // all land here in full: each one is fixed by a value the operator owns.
+  string error = 2;
+
+  // The namespace the command named.
+  string name = 3;
+
+  // True when the namespace is deleting but not yet gone, which for a delete is a
+  // success that has not finished. A namespace held in Terminating by a finalizer
+  // stays like this indefinitely, so dagweave leaves its ledger row open and keeps
+  // checking instead of recording a deletion that did not happen. The connector
+  // never removes a finalizer to force one through.
+  bool terminating = 4;
+}
+
+// ListSourceItemsResult is the connector's answer to a ListSourceItems command,
+// carried on a StatusUpdate (list_source_items_result) correlated by command_id.
+// It mirrors ListResourcesResult, including the error-string convention (non-empty
+// means "could not read; surface it"). Previews are thin by construction (a few
+// display columns, capped) so the paged list that transits dagweave stays small.
+message ListSourceItemsResult {
+  // One enumerated item's preview.
+  message Item {
+    // Opaque key for a later GetSourceItem (e.g. a primary key). Never interpolated.
+    string id = 1;
+
+    // A few display columns only, capped, never the full record.
+    map<string, string> preview = 2;
+  }
+
+  // The items found. Empty (with empty error) means the page had none.
+  repeated Item items = 1;
+
+  // Opaque cursor for the next page; empty when the enumeration is exhausted.
+  string next_cursor = 2;
+
+  // Non-empty if the connector could not read (e.g. RBAC denied, connect failed).
+  // When set, items is empty and dagweave surfaces this to the caller.
+  string error = 3;
+}
+
+// GetSourceItemResult is the connector's answer to a GetSourceItem command,
+// carried on a StatusUpdate (get_source_item_result) correlated by command_id. It
+// carries the one selected item's fields as JSON, size-capped so an oversized
+// record can never trigger an unbounded transfer across the perimeter.
+message GetSourceItemResult {
+  // The selected item's fields, serialised as JSON. Size-capped by the connector.
+  bytes item_json = 1;
+
+  // Non-empty if the connector could not fetch the item. When set, item_json is
+  // empty and dagweave surfaces this to the caller.
+  string error = 2;
+}
+
+// ReportStatusAck is dagweave's single reply after the connector half-closes
+// the ReportStatus stream.
+message ReportStatusAck {
+  // Number of StatusUpdate messages dagweave accepted on the stream. Lets the
+  // connector confirm nothing was dropped.
+  uint32 accepted = 1;
+}
+
+// TracingState is the connector's verdict on whether the Argo controller
+// serving an instance is actually exporting OpenTelemetry spans. Tracing is off
+// in a stock Argo install, so without this an operator who never turned it on
+// sees an empty panel and no reason for it.
+enum TracingState {
+  // No verdict: either the connector found no finished workflow to judge from,
+  // or it is an older build that does not report this at all.
+  TRACING_STATE_UNSPECIFIED = 0;
+
+  // Argo stamped a trace id on a finished workflow, so spans are being emitted.
+  TRACING_STATE_ENABLED = 1;
+
+  // Finished workflows carry no trace id, so the controller is not tracing.
+  TRACING_STATE_DISABLED = 2;
+}
+
+// TraceBackend names the UI an operator points a connection's trace links at.
+// The query shape belongs to the UI, not to the storage behind it: Jaeger
+// answers on its own search page, Tempo is read through Grafana Explore, and the
+// two take unrelated parameters. It cannot be guessed from the URL.
+enum TraceBackend {
+  // No backend named, which is the default install. dagweave builds no links.
+  TRACE_BACKEND_UNSPECIFIED = 0;
+
+  // Jaeger's own UI, queried through /search.
+  TRACE_BACKEND_JAEGER = 1;
+
+  // Tempo, queried through Grafana Explore with TraceQL.
+  TRACE_BACKEND_TEMPO = 2;
+}
+
+// DraApiState says whether the connector got an answer about resource.k8s.io,
+// the API group a device claim needs. Without one dagweave has to infer device
+// support from the Kubernetes version, which is right for a stock cluster and
+// wrong twice over: a pre-1.34 cluster whose operator turned the gate on is
+// refused when its claims would have worked, and a 1.34 cluster that switched
+// the group off with --runtime-config is promised something it will not do.
+//
+// A served group is the API server saying it will store the claim. It says
+// nothing about whether a driver has published a device to satisfy one; that
+// needs a DeviceClass list and a cluster-scoped grant nobody has taken.
+enum DraApiState {
+  // Nothing was read: the discovery call failed, or the connector predates this
+  // field. Never to be read as the group being off.
+  DRA_API_STATE_UNSPECIFIED = 0;
+
+  // Discovery answered and the server serves the group. dra_api_version has which version.
+  DRA_API_STATE_SERVED = 1;
+
+  // Discovery answered and the server serves no version of the group, so
+  // nothing can create the ResourceClaim a pod's device claim names.
+  DRA_API_STATE_ABSENT = 2;
+}
+
+// ServedInstance describes one Argo Workflows install the connector is serving,
+// reported on every heartbeat so dagweave knows the live serving topology.
+message ServedInstance {
+  // Stable id of the Argo instance (matches ResourceTarget.argo_instance_id).
+  string argo_instance_id = 1;
+
+  // Namespace the Argo instance runs in.
+  string namespace = 2;
+
+  // Whether the connector can currently reach and drive this instance.
+  bool healthy = 3;
+
+  // Whether this Argo Workflows controller watches the whole cluster or one
+  // namespace: "cluster", "namespaced", or "" for unknown. It decides whether a
+  // namespace created after the controller started can ever run anything, which
+  // is the whole constraint on a per-run namespace.
+  //
+  // The connector reports what the operator declared on the ArgoConnection and
+  // guesses nothing. Argo's own scope lives in its controller's command line and
+  // its RBAC, and reading either would mean granting the connector cluster-wide
+  // Deployment and RBAC reads to answer a question the operator can answer in one
+  // field. Unset therefore means unknown, and dagweave treats unknown as no.
+  string argo_install_scope = 4;
+
+  // Deep-link template for this instance's traces, verbatim from the
+  // ArgoConnection. Empty when the operator configured no trace backend.
+  string trace_url_template = 5;
+
+  // Argo Workflows version found on this instance, e.g. "v4.0.7". Empty means
+  // no number was read; argo_version_source says whether anything is known at
+  // all. Empty is never to be read as old.
+  string argo_version = 6;
+
+  // Kubernetes version of the cluster, from the API server's own /version
+  // (e.g. "v1.31.2"). Empty when the discovery call failed.
+  string kubernetes_version = 7;
+
+  // Where argo_version came from, so a reader knows how much to trust it:
+  //   "controller-metric" - the controller's own argo_workflows_version metric,
+  //                         which is Argo reporting its own build.
+  //   "image-tag"         - the argoexec image tag on a pod Argo built, only as
+  //                         true as the operator's image tagging.
+  //   "pre-metric"        - a controller answered in full and served no version
+  //                         metric. That metric has shipped since v3.6.0, so the
+  //                         install is older than that. argo_version stays
+  //                         empty: this is a bound, not a number.
+  //   ""                  - nothing was read. Says nothing about age.
+  string argo_version_source = 8;
+
+  // Whether this instance's controller is emitting spans at all, so dagweave
+  // can explain an absent link instead of rendering nothing.
+  // Numbering skips 6-8: argo-version-detect took those, and it lands first.
+  TracingState tracing_state = 9;
+
+  // Deep-link template for the whole run's span, from the ArgoConnection.
+  // Takes {namespace} and {name} only: Argo's workflow span carries no node id.
+  string workflow_trace_url_template = 10;
+
+  // Root of the operator's trace UI, from the ArgoConnection: a Jaeger UI root,
+  // or a Grafana root when the backend is Tempo. dagweave writes the query
+  // itself from this and trace_backend, so the operator never hand-encodes one.
+  // Either template above, if set, wins over anything derived from here.
+  string trace_backend_url = 11;
+
+  // Which UI trace_backend_url is the root of.
+  TraceBackend trace_backend = 12;
+
+  // Grafana datasource uid holding the Tempo traces, from the ArgoConnection.
+  // Grafana Explore has no way to say "the Tempo one", and letting it fall back
+  // to the org default would run TraceQL against whichever datasource that is.
+  // Tempo therefore gets no links without it. Ignored for Jaeger.
+  string trace_backend_datasource = 13;
+
+  // Every feature toggle this instance is served with, read off the same
+  // ArgoConnection the connector checks before it acts, so dagweave can say
+  // "logs are off here" before a run finds out.
+  repeated FeatureState features = 14;
+
+  // Which version of resource.k8s.io the API server serves, read from discovery
+  // in the same breath as /version. "v1" from 1.34, "v1beta1" or "v1beta2" where
+  // an operator turned the beta API on. Where more than one is served this is
+  // the server's own preferred version. Empty unless dra_api_state is SERVED.
+  string dra_api_version = 15;
+
+  // Whether that read happened at all. Without it an empty dra_api_version would
+  // mean both "the group is off" and "nobody looked", and dagweave has to warn
+  // on the first and stay quiet on the second.
+  DraApiState dra_api_state = 16;
+}
+
+// FeatureState is one connector feature toggle, as the connector will enforce it.
+// Every feature the connector knows gets an entry with an explicit enabled,
+// because presence is the verdict: a name that did not arrive means "not
+// reported", never "off". An empty list is what every build older than this field
+// sends, and reading that as off would warn about every card in a healthy fleet.
+message FeatureState {
+  // Toggle name, spelt as it is in the chart's values.yaml, e.g. "logs", so the
+  // UI can name the key an operator has to flip.
+  string name = 1;
+
+  // Whether this instance serves the feature.
+  bool enabled = 2;
+}
+
+// HeartbeatRequest is the periodic liveness + topology ping from the connector.
+message HeartbeatRequest {
+  // Identity returned by Enroll.
+  string connector_id = 1;
+
+  // Current connector build version (see EnrollRequest.connector_version).
+  // Repeated on each heartbeat so dagweave sees in-place upgrades.
+  string connector_version = 2;
+
+  // The Argo instances this connector is serving right now, with health.
+  repeated ServedInstance served_instances = 3;
+
+  // The operator's permission menu, so dagweave's builder can offer exactly what
+  // this cluster will accept and nothing else. Empty on a default install, where
+  // run identity is off. Ids, labels and parameter names only: the PolicyRules
+  // never leave the cluster.
+  repeated RunIdentityTemplate run_identity_templates = 4;
+
+  // Set on the last heartbeat a connector sends before a planned stop.
+  // Dagweave Local sets it when a run ends, since a laptop between runs has not
+  // died. dagweave then records the connector as disconnected and sends no
+  // offline alert for the silence that follows, and the next heartbeat without
+  // it brings the connector back online. A cluster connector leaves it unset,
+  // on SIGTERM as well: a rollout or an eviction is meant to come back, and one
+  // that does not is the outage the alert exists for. A dagweave older than
+  // this field reads the beat as an ordinary one and alerts as it did before.
+  bool disconnecting = 5;
+
+  // The same on every beat from one run of the connector's heartbeat loop,
+  // goodbye included. A goodbye is the last beat its run sends, so a beat with
+  // the same session that arrives after the goodbye was sent before it. dagweave
+  // ignores such a beat instead of marking the connector online again. Dagweave
+  // Local picks a new one each time it starts heart-beating. Empty matches
+  // nothing, and is what a cluster connector and an older Local send.
+  string session_id = 6;
+}
+
+// RunIdentityTemplate is one entry on the operator's permission menu, reported so
+// dagweave can render it as a form. It carries no rules.
+message RunIdentityTemplate {
+  // Stable id an EnsureRunIdentity command names.
+  string id = 1;
+
+  // Human label for the picker.
+  string label = 2;
+
+  // The parameters this template asks for.
+  repeated RunIdentityTemplateParam params = 3;
+}
+
+// RunIdentityTemplateParam is one field on a template's form.
+message RunIdentityTemplateParam {
+  string name = 1;
+  string label = 2;
+  bool required = 3;
+}
+
+// HeartbeatResponse is dagweave's reply to a heartbeat.
+message HeartbeatResponse {
+  // dagweave's current server time. The connector can use it to detect clock
+  // skew and to schedule its next heartbeat.
+  google.protobuf.Timestamp server_time = 1;
+
+  // Optional directives for the connector. Unset when there is nothing to do.
+  Directives directives = 2;
+}
+
+// Directives are optional out-of-band instructions dagweave piggybacks on the
+// heartbeat reply, keeping the control surface small.
+message Directives {
+  // If set, dagweave is asking the operator to self-update to this connector
+  // version. Empty means "stay on your current version".
+  string requested_update_version = 1;
+}

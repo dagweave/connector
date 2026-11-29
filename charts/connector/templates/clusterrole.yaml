@@ -1,0 +1,94 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "connector.fullname" . }}-manager
+  labels:
+    {{- include "connector.labels" . | nindent 4 }}
+rules:
+# --- Always present: the connector reads its own CRDs -------------------------
+# The connector never creates, deletes, patches or updates either spec; Helm writes both. internal/executor already refuses to apply anything outside the Argo kinds, so a compromised dagweave cannot push an ArgoConnection that turns its own features on; granting those four verbs here would hand that ability back.
+- apiGroups:
+  - connector.dagweave.com
+  resources:
+  - argoconnections
+  - connectorconfigs
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - connector.dagweave.com
+  resources:
+  - argoconnections/finalizers
+  - connectorconfigs/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - connector.dagweave.com
+  resources:
+  - argoconnections/status
+  - connectorconfigs/status
+  verbs:
+  - get
+  - patch
+  - update
+{{- if .Values.targetNamespaces }}
+# The feature rules are not here. targetNamespaces names the namespaces they apply to, so they render as a Role in each one (workload-rbac.yaml) and this object keeps the connector's own API and nothing else.
+{{- else }}
+# Cluster scope because targetNamespaces is empty. Name namespaces there and this block moves into per-namespace Roles unchanged.
+{{- include "connector.workloadRules" (dict "f" .Values.features "pins" (include "connector.secretPins" . | fromJsonArray) "ns" "") | trim | nindent 0 }}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "connector.fullname" . }}-manager
+  labels:
+    {{- include "connector.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "connector.fullname" . }}-manager
+subjects:
+- kind: ServiceAccount
+  name: {{ include "connector.serviceAccountName" . }}
+  namespace: {{ .Release.Namespace }}
+{{- if and .Values.metrics.enabled .Values.metrics.secure }}
+---
+# Metrics authn/authz: lets the manager verify scrapers via TokenReview /
+# SubjectAccessReview when metrics are served securely.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "connector.fullname" . }}-metrics-auth
+  labels:
+    {{- include "connector.labels" . | nindent 4 }}
+rules:
+- apiGroups:
+  - authentication.k8s.io
+  resources:
+  - tokenreviews
+  verbs:
+  - create
+- apiGroups:
+  - authorization.k8s.io
+  resources:
+  - subjectaccessreviews
+  verbs:
+  - create
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "connector.fullname" . }}-metrics-auth
+  labels:
+    {{- include "connector.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "connector.fullname" . }}-metrics-auth
+subjects:
+- kind: ServiceAccount
+  name: {{ include "connector.serviceAccountName" . }}
+  namespace: {{ .Release.Namespace }}
+{{- end }}

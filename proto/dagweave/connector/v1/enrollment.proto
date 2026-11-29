@@ -1,0 +1,57 @@
+// Enrollment is the one-time bootstrap that turns an unauthenticated connector
+// install into a known, addressable connector identity. It runs before the
+// persistent ConnectorService channel is opened.
+syntax = "proto3";
+
+package dagweave.connector.v1;
+
+option go_package = "github.com/dagweave/connector/gen/dagweave/connector/v1;connectorv1";
+
+// EnrollmentService onboards a freshly installed connector.
+//
+// You paste a one-time enrollment token (issued in the dagweave UI)
+// into the connector's config. The connector calls Enroll once to trade that
+// token for a durable connector identity. The cryptographic handshake that
+// secures later calls is defined in a separate epic; this file only fixes the
+// message shape.
+service EnrollmentService {
+  // Enroll exchanges a one-time token for a connector identity. Idempotent for
+  // a given token: a second call with an already-redeemed token should return
+  // the same connector_id rather than minting a new one.
+  rpc Enroll(EnrollRequest) returns (EnrollResponse);
+}
+
+// EnrollRequest is sent once at bootstrap.
+message EnrollRequest {
+  // One-time enrollment token issued by dagweave and pasted into connector
+  // config. Consumed on first successful enrollment.
+  string enrollment_token = 1;
+
+  // The connector's Ed25519 public key (raw 32-byte key). dagweave records it
+  // and later verifies that channel calls are signed by the matching private
+  // key. Key custody and the signing scheme are owned by the auth epic.
+  bytes connector_public_key = 2;
+
+  // Stable, operator-chosen identifier for the Kubernetes cluster this connector
+  // runs in. Lets dagweave group multiple connectors / clusters per account.
+  string cluster_id = 3;
+
+  // Version string of the connector build (e.g. a semver or git describe),
+  // recorded for support and to drive the self-update path.
+  string connector_version = 4;
+}
+
+// EnrollResponse is dagweave's verdict on an enrollment attempt.
+message EnrollResponse {
+  // Durable identifier dagweave assigns to this connector. Echoed back on every
+  // later call (Heartbeat, command stream, status). Empty when accepted=false.
+  string connector_id = 1;
+
+  // Whether enrollment succeeded. When false, connector_id is empty and message
+  // explains why (bad/expired token, cluster already enrolled, etc.).
+  bool accepted = 2;
+
+  // Human-readable detail: a welcome note on success or a rejection reason on
+  // failure. Safe to surface in connector logs.
+  string message = 3;
+}

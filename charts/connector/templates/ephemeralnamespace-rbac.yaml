@@ -1,0 +1,53 @@
+{{- if .Values.features.ephemeralNamespaces }}
+# Feature "ephemeralNamespaces". The only genuinely cluster-scoped grant in this
+# chart, and it is here because Kubernetes offers nothing narrower.
+#
+# A namespace is not in a namespace, so there is no Role that can hold these verbs
+# and no RoleBinding that can scope them. `create` cannot be narrowed by
+# resourceNames at all: the object does not exist when the check runs, so there is
+# no name to match. That makes this a real widening over everything else the
+# connector holds, which is why it is off by default and why it is its own toggle
+# and not part of runIdentity.
+#
+# What bounds it instead is spec.ephemeralNamespacePrefix on your ArgoConnection.
+# The connector refuses to create a name outside that prefix, and refuses to delete
+# a namespace that does not carry the dagweave.io/owner label it writes itself. So
+# a compromised control plane can create and destroy namespaces under one prefix
+# you chose, and nothing else. Leave the prefix empty and the feature is inert
+# however this toggle is set.
+#
+# `delete` cascades. Deleting one of these namespaces takes the pods, the volumes,
+# the ConfigMaps and everything else inside it. That is the feature, and also
+# the reason to read this object before installing it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "connector.fullname" . }}-ephemeral-namespaces
+  labels:
+    {{- include "connector.labels" . | nindent 4 }}
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - namespaces
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "connector.fullname" . }}-ephemeral-namespaces
+  labels:
+    {{- include "connector.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "connector.fullname" . }}-ephemeral-namespaces
+subjects:
+- kind: ServiceAccount
+  name: {{ include "connector.serviceAccountName" . }}
+  namespace: {{ .Release.Namespace }}
+{{- end }}

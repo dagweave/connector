@@ -1,0 +1,296 @@
+// Package dagweave.connector.v1 defines the contract between the in-cluster
+// connector and the dagweave backend. The connector is always the client: it
+// initiates every connection outbound, so the cluster never has to accept
+// inbound traffic. dagweave drives work by streaming commands down the
+// connector-opened channel and receiving status back up it.
+//
+// This file holds value types shared by more than one service or RPC.
+syntax = "proto3";
+
+package dagweave.connector.v1;
+
+option go_package = "github.com/dagweave/connector/gen/dagweave/connector/v1;connectorv1";
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+// ResourceTarget names where a command applies inside a cluster.
+//
+// A single cluster can host many independent Argo Workflows installs (Argo is
+// often deployed per namespace), so a namespace alone is ambiguous; the
+// argo_instance_id disambiguates which install owns the resource.
+message ResourceTarget {
+  // Kubernetes namespace the resource is applied to / deleted from.
+  string namespace = 1;
+
+  // Stable identifier of the Argo Workflows instance that should own this
+  // resource. Assigned by the connector and reported via Heartbeat; lets
+  // dagweave address one of several Argo installs on the same cluster.
+  string argo_instance_id = 2;
+}
+
+// WorkflowRef uniquely identifies a workflow object a status update is about.
+//
+// name+namespace is the human-facing identity; uid pins the exact object
+// instance (names can be reused after deletion); argo_instance_id scopes it to
+// the right Argo install.
+message WorkflowRef {
+  // Namespace the workflow lives in.
+  string namespace = 1;
+
+  // metadata.name of the Argo Workflow object.
+  string name = 2;
+
+  // metadata.uid of the Argo Workflow object. Distinguishes re-created objects
+  // that reuse the same name.
+  string uid = 3;
+
+  // Argo Workflows instance that owns this workflow (see ResourceTarget).
+  string argo_instance_id = 4;
+}
+
+// WorkflowPhase mirrors Argo's high-level workflow phase, normalised into a
+// closed enum so dagweave does not have to parse Argo's string phases.
+enum WorkflowPhase {
+  // Phase not set / unknown. Zero value per proto3 convention.
+  WORKFLOW_PHASE_UNSPECIFIED = 0;
+
+  // Accepted by Argo but not yet started (e.g. waiting to be scheduled).
+  WORKFLOW_PHASE_PENDING = 1;
+
+  // At least one node is executing.
+  WORKFLOW_PHASE_RUNNING = 2;
+
+  // Completed successfully.
+  WORKFLOW_PHASE_SUCCEEDED = 3;
+
+  // Completed with a failure in one or more nodes.
+  WORKFLOW_PHASE_FAILED = 4;
+
+  // Terminated by a system/controller error, not a task failure.
+  WORKFLOW_PHASE_ERROR = 5;
+}
+
+// NodeStatus is a compact summary of one node (step/task) in a workflow DAG.
+// It is intentionally lossy: the full node tree is fetched out-of-band when a
+// user drills in, so this carries only what a dashboard needs at a glance.
+message NodeStatus {
+  // Argo node id (stable within the workflow).
+  string id = 1;
+
+  // Human-readable node name (the step/template name).
+  string name = 2;
+
+  // Current phase of this node.
+  WorkflowPhase phase = 3;
+
+  // Short message for the node, e.g. an error or exit summary.
+  string message = 4;
+
+  // Per-node requested vs actual resources. Nil for non-pod nodes (DAG/steps
+  // groups have no pod). See NodeResources.
+  NodeResources resources = 5;
+
+  // When this node started running. Unset until it leaves PENDING. Additive
+  // (njv.17); an older connector that does not report it leaves it nil.
+  google.protobuf.Timestamp started_at = 6;
+
+  // When this node reached a terminal phase. Unset while still running. With
+  // started_at this backs the per-node timeline/duration in the run view.
+  google.protobuf.Timestamp finished_at = 7;
+
+  // Why this node is PENDING, when Argo says why. Unset otherwise, and unset
+  // from a connector too old to report it.
+  NodeWait wait = 8;
+
+  // When the container began running, read off the pod and not the node: Argo
+  // starts started_at at node creation, so on its own it cannot tell waiting
+  // for a pod from doing the work. The gap back to started_at is queue time.
+  // Unset when the pod is gone, never ran, or the connector is too old to
+  // report it, and the caller then has wall clock only.
+  google.protobuf.Timestamp container_started_at = 9;
+
+  // Where this node's time went, measured from Argo's own trace spans. Unset
+  // unless the connector is receiving spans for this node.
+  NodeSegments segments = 10;
+
+  // The container's exit code, as Argo recorded it on the node's outputs. Unset
+  // for a node that ran no container, for one Argo recorded no code for, and
+  // from a connector too old to report it. 0 is a code, hence optional.
+  optional int32 exit_code = 11;
+
+  // When the pod behind this node was created, from its creationTimestamp.
+  // The gap back to started_at is the controller getting round to it. Unset
+  // for a node with no pod, and for one whose pod the connector never saw.
+  google.protobuf.Timestamp pod_created_at = 12;
+
+  // When the scheduler placed that pod on a node, from its PodScheduled
+  // condition. Unset until it is placed, and in the same cases as above.
+  google.protobuf.Timestamp pod_scheduled_at = 13;
+
+  // Whether this node runs a pod of its own. False for a DAG or steps group,
+  // a retry parent, a suspend and a cached result. Unset from a connector too
+  // old to say, which is not the same as false.
+  optional bool has_pod = 14;
+
+  // The ids of the nodes that run after this one, as Argo's node.children has
+  // them. With parent_id this is the shape of the run, which is what lets a run
+  // be drawn as a graph. Empty from a connector too old to send it.
+  repeated string children = 15;
+
+  // The id of the DAG or steps node this node runs inside, Argo's boundaryID.
+  // Empty for the workflow's root node and from a connector too old to send it.
+  string parent_id = 16;
+
+  // Argo's node type as Argo spells it: Pod, DAG, Steps, StepGroup, Retry,
+  // Skipped, Suspend, TaskGroup, Container, HTTP or Plugin.
+  string node_type = 17;
+
+  // The template this node ran, Argo's templateName. Empty when it came through
+  // template_ref.
+  string template_name = 18;
+
+  // Where the template came from when it was a templateRef into a
+  // WorkflowTemplate or ClusterWorkflowTemplate. Unset otherwise.
+  NodeTemplateRef template_ref = 19;
+}
+
+// NodeTemplateRef is Argo's node.templateRef: a template inside a
+// WorkflowTemplate that a node called by name.
+message NodeTemplateRef {
+  // The WorkflowTemplate's name.
+  string name = 1;
+
+  // The template's name inside it.
+  string template = 2;
+
+  // True when name is a ClusterWorkflowTemplate.
+  bool cluster_scope = 3;
+}
+
+// NodeSegments breaks a node's wall clock into the parts Argo times itself.
+// Every field is absent unless a span for it arrived, so a caller drawing a
+// timeline draws only what was measured and leaves the rest as unexplained
+// time. Absent never means zero, and the parts never have to sum to the whole:
+// they overlap the node's own start/finish and skip whatever Argo does not
+// span.
+message NodeSegments {
+  // Controller time spent creating this node's pod, from Argo's
+  // createWorkflowPod span. Argo's own API latency, not scheduling delay.
+  google.protobuf.Duration pod_creation = 1;
+
+  // Time the executor spent pulling input artifacts down before the work
+  // started, summed over the node's loadArtifacts spans.
+  google.protobuf.Duration artifact_load = 2;
+
+  // Time the executor spent pushing output artifacts up after the work
+  // finished, summed over the node's saveArtifacts spans.
+  google.protobuf.Duration artifact_save = 3;
+
+  // Time the executor spent archiving container logs, summed over the node's
+  // saveLogs spans. Absent when log archival is off.
+  google.protobuf.Duration log_save = 4;
+}
+
+// NodeWait says why a PENDING node has not started. Argo can tell a lock queue
+// from a pod the scheduler will not place; without this both arrive as the same
+// grey phase. The caller does the wording.
+message NodeWait {
+  // Which kind of wait this is.
+  NodeWaitKind kind = 1;
+
+  // The lock, named as Argo scopes it: "deploy-lock" for a mutex in the
+  // workflow's own namespace, "other-ns/deploy-lock" when it is not,
+  // "build-locks/gpu" for a configmap-backed semaphore. Lock kinds only.
+  string lock = 2;
+
+  // Name of the workflow holding the lock. Lock kinds only, and empty until
+  // Argo records a holder. Argo publishes no queue order, so this says who
+  // holds the lock and never how many runs are ahead.
+  string holder = 3;
+}
+
+// NodeWaitKind is the reason a node is PENDING. An unrecognised value means no
+// reason given, never a particular one.
+enum NodeWaitKind {
+  // No reason reported. Zero value per proto3 convention.
+  NODE_WAIT_KIND_UNSPECIFIED = 0;
+
+  // Queued behind a mutex, which admits one holder.
+  NODE_WAIT_KIND_MUTEX = 1;
+
+  // Queued behind a semaphore, which admits a fixed number of holders.
+  NODE_WAIT_KIND_SEMAPHORE = 2;
+
+  // The pod exists and the scheduler will not place it. NodeStatus.message
+  // carries the scheduler's own reason, which names what ran out.
+  NODE_WAIT_KIND_UNSCHEDULABLE = 3;
+}
+
+// ResourceQuantities holds k8s resource quantities as their canonical strings
+// (e.g. cpu "100m"/"2", memory "128Mi"). Strings mirror k8s quantity formatting
+// so dagweave stores/displays them verbatim without unit conversion.
+message ResourceQuantities {
+  string cpu = 1;
+  string memory = 2;
+}
+
+// NodeResources reports one pod-backed node's requested vs actual resources.
+message NodeResources {
+  ResourceQuantities requests = 1;                 // pod spec requests (Phase 1)
+  ResourceQuantities limits = 2;                   // pod spec limits   (Phase 1)
+  ResourceQuantities usage = 3;                    // observed usage, metrics-server (Phase 2)
+  google.protobuf.Timestamp usage_observed_at = 4; // when `usage` was sampled (Phase 2)
+
+  // The largest sample of each resource over every read of this node's pod,
+  // where `usage` is only the last one. cpu and memory can come from different
+  // reads. Unset from a connector older than the field, and dagweave then makes
+  // no sizing recommendation, because a last sample can sit far below the peak.
+  ResourceQuantities peak = 5;
+}
+
+// ArtifactRef is a reference to an output artifact, never the bytes.
+//
+// Artifacts live in your own object storage (S3 or equivalent).
+// dagweave does not copy them into its own store; it records
+// where they are and, when a user asks, hands back a short-lived presigned URL.
+message ArtifactRef {
+  // Artifact name as declared in the workflow spec.
+  string name = 1;
+
+  // Bucket the artifact is stored in.
+  string s3_bucket = 2;
+
+  // Object key within the bucket.
+  string s3_key = 3;
+
+  // Optional short-lived presigned URL for direct download. May be empty when
+  // the connector reports the artifact before a URL has been minted.
+  string presigned_url = 4;
+
+  // Size of the stored object as the store reported it in a HEAD at
+  // status-report time. The workflow spec carries no size, so it never comes
+  // from there. Optional because zero is a size an object can really have:
+  // unset means nobody got an answer, and a connector older than this field
+  // sends nothing at all.
+  optional int64 size_bytes = 5;
+
+  // Content-Type the store reported, verbatim and only when it reported one.
+  // Advisory: dagweave sniffs the bytes for the type it serves and never echoes
+  // this one back. Empty means not reported. It does not mean
+  // application/octet-stream, which is what a client library substitutes when
+  // the store sent no header, and putting that here would invent a fact about
+  // the object.
+  string content_type = 6;
+}
+
+// LogRef points at where a node's logs can be fetched. Like artifacts, logs are
+// pulled out-of-band (your S3 or the connector's log endpoint); the bytes
+// are never inlined into a StatusUpdate.
+message LogRef {
+  // Argo node id the logs belong to.
+  string node_id = 1;
+
+  // Opaque location the logs can be fetched from (e.g. an s3:// URI).
+  string location = 2;
+}

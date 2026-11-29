@@ -1,0 +1,46 @@
+{{- if and .Values.targetNamespaces .Values.features.ephemeralNamespaces }}
+{{- fail "targetNamespaces and features.ephemeralNamespaces cannot both be set. An ephemeral namespace does not exist when helm runs, so no workload Role can be written into it, the manager's Argo watches never cover it, and the reaper's live-workflow check errors out and skips the delete, which leaks the namespace rather than reaping it. Run ephemeral namespaces with targetNamespaces empty, or name your namespaces and turn features.ephemeralNamespaces off." }}
+{{- end }}
+{{- $root := . }}
+{{- $pins := include "connector.secretPins" . | fromJsonArray }}
+{{- range $t := include "connector.targets" . | fromJsonArray }}
+{{- if and $t.features.logs (not $root.Values.features.logs) }}
+{{- fail (printf "targetNamespaces entry %s turns logs on while features.logs is off. The Vector DaemonSet that ships logs is one install for the whole cluster and features.logs decides whether it exists, so a namespace can only turn logs off. Turn features.logs on and switch it off in the namespaces that should not ship logs." $t.name) }}
+{{- end }}
+{{- /* An entry with features of its own gets only the rules those ask for, and none at all when they grant nothing. */}}
+{{- $rules := include "connector.workloadRules" (dict "f" $t.features "pins" $pins "ns" $t.name) | trim }}
+{{- if $rules }}
+{{- $ns := $t.name }}
+---
+# One Role per served namespace, holding the same feature rules the ClusterRole
+# holds when targetNamespaces is empty. Roles and not the ClusterRole plus
+# per-namespace RoleBindings that runIdentity uses, so that `helm template` shows
+# no cluster-scoped rule over your own
+# workloads, and a ClusterRole makes a reader correlate two objects to see that.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "connector.fullname" $root }}-workloads
+  namespace: {{ $ns }}
+  labels:
+    {{- include "connector.labels" $root | nindent 4 }}
+rules:
+{{- $rules | nindent 0 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "connector.fullname" $root }}-workloads
+  namespace: {{ $ns }}
+  labels:
+    {{- include "connector.labels" $root | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "connector.fullname" $root }}-workloads
+subjects:
+- kind: ServiceAccount
+  name: {{ include "connector.serviceAccountName" $root }}
+  namespace: {{ $root.Release.Namespace }}
+{{- end }}
+{{- end }}
