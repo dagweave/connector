@@ -1,0 +1,2 @@
+# GitHub logins of people who have signed CLA.md, one per line.
+# To sign, add yours on a line of its own in your first pull request.
