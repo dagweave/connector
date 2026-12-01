@@ -1,4 +1,4 @@
-// Copyright 2026 dagweave. Licensed under the Apache License, Version 2.0; see LICENSE.
+// Copyright 2026 dagweave. Licensed under the GNU Affero General Public License, version 3; see LICENSE.
 
 // Package engine builds and runs the connector's controller manager. The connector
 // binary calls it from main, and the dagweave server calls it to serve the cluster it

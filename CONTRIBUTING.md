@@ -166,7 +166,9 @@ Before opening a PR, make sure:
   yourself when you touch a `.proto`.
 - New behavior has tests. The codebase leans on table-driven unit tests plus
   envtest for controller behavior; match that.
-- Source files keep the Apache 2.0 license header (see any existing `.go` file).
+- Source files keep the AGPL-3.0 license header (see any existing `.go` file).
+- Your GitHub login is in `.github/cla-signers.txt`, which means you have signed
+  [CLA.md](CLA.md). Add it in your first pull request.
 
 Keep changes surgical and match the surrounding style. The proto files and the
 chart README are the source of truth for the external contract and install

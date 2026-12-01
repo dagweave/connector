@@ -1,0 +1,22 @@
+name: cla
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  cla:
+    # Only on the public repo, and only for pull requests from forks. Members and collaborators are
+    # covered by their own agreements. A branch in this repository means write access, which counts
+    # because an owner whose membership is private shows up as CONTRIBUTOR.
+    if: ${{ !github.event.repository.private && github.event.pull_request.head.repo.full_name != github.repository && !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association) && !endsWith(github.event.pull_request.user.login, '[bot]') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./hack/cla-check.sh "$AUTHOR"
+        env:
+          AUTHOR: ${{ github.event.pull_request.user.login }}
