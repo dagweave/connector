@@ -10,12 +10,12 @@ box='I agree to CLA.md for this contribution and every later one, and it is my o
 fail=0
 n=0
 
-# expect NAME WANT ASSOCIATION LOGIN BODY
+# expect NAME WANT ASSOCIATION LOGIN BODY [HEAD_REPO]  (HEAD_REPO defaults to a fork)
 expect() {
-  local name=$1 want=$2 assoc=$3 login=$4 body=$5 got
+  local name=$1 want=$2 assoc=$3 login=$4 body=$5 head=${6:-alice/connector} got
   n=$((n + 1))
-  jq -n --arg a "$assoc" --arg l "$login" --arg b "$body" \
-    '{author_association: $a, user: {login: $l}, body: $b}' > "$tmp/pr.json"
+  jq -n --arg a "$assoc" --arg l "$login" --arg b "$body" --arg h "$head" \
+    '{author_association: $a, user: {login: $l}, body: $b, head: {repo: {full_name: $h}}, base: {repo: {full_name: "dagweave/connector"}}}' > "$tmp/pr.json"
   got=$("$here/cla-decide.sh" "$tmp/pr.json" | jq -r .state)
   [ "$got" = "$want" ] || { echo "cla-decide-test: $name: want $want, got $got"; fail=1; }
 }
@@ -41,6 +41,8 @@ expect "owner, no box" success OWNER tico24 ""
 expect "member, no box" success MEMBER bob ""
 expect "collaborator, no box" success COLLABORATOR carol ""
 expect "bot, no box" success NONE "renovate[bot]" ""
+expect "branch in this repository, private owner" success CONTRIBUTOR tico24 "" dagweave/connector
+expect "fork named like this repository by another owner" pending CONTRIBUTOR alice "" alice/connector
 expect "null body from a bot" success NONE "dependabot[bot]" "null"
 
 [ "$fail" = 0 ] && echo "cla-decide-test: $n passed"
