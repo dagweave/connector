@@ -1,22 +1,60 @@
 name: cla
-
+# Holds a pull request until its author ticks the CLA box in the description (.github/pull_request_template.md
+# adds it). The decision is hack/cla-decide.sh, which hack/cla-decide-test.sh tests. Owners, members,
+# collaborators and bots are exempt.
+#
+# The job never fails on an unticked box. It records a cla commit status on the head commit: pending until
+# the box is ticked, success after. The job is named differently from the status so its own green tick
+# cannot satisfy a rule that requires the status. A status belongs to a commit, so a push (synchronize)
+# records a new one on the new head, and an edit to the description (edited) re-checks the box. Runs for
+# one PR queue in a concurrency group and each reads the PR as it is now, so the last to finish records
+# the current state on the current head.
+#
+# pull_request_target so a fork PR gets a token that can write the status. The checkout is the base
+# branch's copy of the script, never the PR's code, and the description only reaches the script as a file.
 on:
-  pull_request:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize]
 
 permissions:
   contents: read
+  pull-requests: read
+  statuses: write
+
+concurrency:
+  group: cla-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
 
 jobs:
-  cla:
-    # Only on the public repo, and only for pull requests from forks. Members and collaborators are
-    # covered by their own agreements. A branch in this repository means write access, which counts
-    # because an owner whose membership is private shows up as CONTRIBUTOR.
-    if: ${{ !github.event.repository.private && github.event.pull_request.head.repo.full_name != github.repository && !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association) && !endsWith(github.event.pull_request.user.login, '[bot]') }}
+  evaluate:
+    # Not "cla": this job's own check must not be the one a rule requires
+    name: cla evaluator
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          sparse-checkout: hack/cla-decide.sh
+          sparse-checkout-cone-mode: false
           persist-credentials: false
-      - run: ./hack/cla-check.sh "$AUTHOR"
+      - name: Record whether the CLA box is ticked
+        run: |
+          gh api "repos/$GH_REPO/pulls/$PR_NUMBER" > "$RUNNER_TEMP/pr.json"
+          head_sha=$(jq -r '.head.sha' "$RUNNER_TEMP/pr.json")
+          hack/cla-decide.sh "$RUNNER_TEMP/pr.json" > "$RUNNER_TEMP/verdict.json"
+          state=$(jq -r '.state' "$RUNNER_TEMP/verdict.json")
+          description=$(jq -r '.description' "$RUNNER_TEMP/verdict.json")
+          echo "$state: $description"
+
+          post_status() {
+            gh api "repos/$GH_REPO/statuses/$head_sha" -f state="$state" -f context=cla \
+              -f description="$description" -f target_url="$CLA_URL" > /dev/null
+          }
+          post_status || { sleep 2; post_status; } \
+            || echo "::warning::Could not record the cla status, the next edit or push will record it"
         env:
-          AUTHOR: ${{ github.event.pull_request.user.login }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          CLA_URL: ${{ github.server_url }}/${{ github.repository }}/blob/main/CLA.md

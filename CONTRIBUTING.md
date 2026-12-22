@@ -167,8 +167,9 @@ Before opening a PR, make sure:
 - New behavior has tests. The codebase leans on table-driven unit tests plus
   envtest for controller behavior; match that.
 - Source files keep the AGPL-3.0 license header (see any existing `.go` file).
-- Your GitHub login is in `.github/cla-signers.txt`, which means you have signed
-  [CLA.md](CLA.md). Add it in your first pull request.
+- The CLA box in the pull request description is ticked, which means you accept
+  [CLA.md](CLA.md) for that contribution and every later one. Until you tick it the
+  `cla` status stays pending and the pull request cannot merge.
 
 Keep changes surgical and match the surrounding style. The proto files and the
 chart README are the source of truth for the external contract and install
