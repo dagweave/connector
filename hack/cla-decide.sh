@@ -3,7 +3,8 @@
 # Usage: cla-decide.sh PR_JSON_FILE   (the body of GET /repos/OWNER/REPO/pulls/N)
 # Prints {"state": "success" | "pending", "description": "..."}. It never fails on an unticked box.
 #
-# success: the author is an owner, member, collaborator or bot, or the description has the CLA box
+# success: the author is an owner, member, collaborator or bot, the PR comes from a branch in this
+# repository, or the description has the CLA box
 # ticked. pending: anything else. A ticked box inside an HTML comment or a code block does not count.
 # The description is untrusted: it is only read from the file here and never reaches a shell command.
 set -eu
@@ -20,6 +21,10 @@ esac
 case "$login" in
   *"[bot]") emit success "Opened by a bot: no CLA tick needed"; exit 0 ;;
 esac
+# A branch in this repository means write access. An owner whose org membership is private shows as CONTRIBUTOR.
+if [ "$(jq -r '(.head.repo.full_name // "head") == (.base.repo.full_name // "base")' "$pr")" = true ]; then
+  emit success "Opened from a branch in this repository: no CLA tick needed"; exit 0
+fi
 
 # Drop HTML comments (an unclosed one hides the rest), then fenced code blocks, then look for a ticked
 # list item of at most three spaces' indent (more is an indented code block).
