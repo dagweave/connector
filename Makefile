@@ -69,7 +69,11 @@ vet: ## Run go vet against code.
 	go vet ./...
 
 .PHONY: check
-check: vet proto-drift test gen-drift lint ## Run every gate: vet, proto drift, tests, generated-file drift and lint.
+check: vet proto-drift test gen-drift lint cla-test ## Run every gate: vet, proto drift, tests, generated-file drift, lint and the CLA tick decision test.
+
+.PHONY: cla-test
+cla-test: ## Test hack/cla-decide.sh, which decides the cla commit status from the PR description.
+	hack/cla-decide-test.sh
 
 # Scoped to what manifests, generate and fmt write; gen/ comes from buf and nothing here regenerates it.
 .PHONY: gen-drift

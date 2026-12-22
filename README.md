@@ -178,4 +178,4 @@ so `v0.4.0` in the registry is `v0.4.0` on the heartbeat. See
 
 ## License
 
-GNU Affero General Public License, version 3. See [LICENSE](LICENSE). Contributors sign the [CLA](CLA.md) in their first pull request.
+GNU Affero General Public License, version 3. See [LICENSE](LICENSE). Contributors accept the [CLA](CLA.md) by ticking its box in each pull request.
