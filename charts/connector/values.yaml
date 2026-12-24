@@ -162,7 +162,7 @@ features:
   # runs in a namespace without that, give it status and leave submit off with a
   # per-namespace entry in targetNamespaces above.
   submit: true
-  # -- status: read workflow state and the DB-offload ConfigMap. Grants core pods read, which is how a workflow's pods are joined to its nodes for per-node requests, limits and start times; no pods/log, because nothing in the connector reads one. The heartbeat's Argo version scan reads the same grant and is not itself gated, so turning this off also stops the version being reported.
+  # -- status: read workflow state and the DB-offload ConfigMap. Grants core pods read, which is how a workflow's pods are joined to its nodes for per-node requests, limits and start times; pods/log is the logs feature's. The heartbeat's Argo version scan reads the same grant and is not itself gated, so turning this off also stops the version being reported.
   status: true
   # -- logs: ship workflow pod logs to your sink via the Vector DaemonSet. Grants nothing to the manager: Vector discovers pods under its own ClusterRole, and the LogRefs that point dagweave at your sink ride on status updates, so this feature reports nothing with status off.
   logs: true

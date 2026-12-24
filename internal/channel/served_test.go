@@ -107,10 +107,10 @@ func TestServedInstancesReportsFeatureToggles(t *testing.T) {
 		reported[f.GetName()] = f.GetEnabled()
 	}
 	// Every feature the connector knows, so silence about one is never ambiguous.
-	if len(reported) != len(features.All)+3 {
-		t.Fatalf("reported %d features %v, want all %d plus adoptedRunLogs, podEvents and archive", len(reported), reported, len(features.All))
+	if len(reported) != len(features.All)+4 {
+		t.Fatalf("reported %d features %v, want all %d plus adoptedRunLogs, podEvents, archive and podLogs", len(reported), reported, len(features.All))
 	}
-	for _, name := range []string{podEventsFeature, archiveFeature} {
+	for _, name := range []string{podEventsFeature, archiveFeature, podLogsFeature} {
 		if enabled, ok := reported[name]; !ok || enabled {
 			t.Errorf("%s reported as %v (present %v), want an explicit false with no reader and no argo-server URL", name, enabled, ok)
 		}

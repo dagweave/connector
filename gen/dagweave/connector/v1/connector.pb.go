@@ -374,6 +374,7 @@ type Command struct {
 	//	*Command_ResumeWorkflow
 	//	*Command_GetPodEvents
 	//	*Command_ListArchivedWorkflows
+	//	*Command_GetPodLogs
 	Payload       isCommand_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -603,6 +604,15 @@ func (x *Command) GetListArchivedWorkflows() *ListArchivedWorkflows {
 	return nil
 }
 
+func (x *Command) GetGetPodLogs() *GetPodLogs {
+	if x != nil {
+		if x, ok := x.Payload.(*Command_GetPodLogs); ok {
+			return x.GetPodLogs
+		}
+	}
+	return nil
+}
+
 type isCommand_Payload interface {
 	isCommand_Payload()
 }
@@ -747,6 +757,14 @@ type Command_ListArchivedWorkflows struct {
 	ListArchivedWorkflows *ListArchivedWorkflows `protobuf:"bytes,21,opt,name=list_archived_workflows,json=listArchivedWorkflows,proto3,oneof"`
 }
 
+type Command_GetPodLogs struct {
+	// Read the log of one workflow pod through the Kubernetes API, as argo-server
+	// does for `argo logs`. Sent only to a connector whose served instance reports
+	// the podLogs feature. The connector answers with a StatusUpdate whose
+	// pod_logs_result is set and whose command_id echoes this command.
+	GetPodLogs *GetPodLogs `protobuf:"bytes,22,opt,name=get_pod_logs,json=getPodLogs,proto3,oneof"`
+}
+
 func (*Command_ApplyWorkflowTemplate) isCommand_Payload() {}
 
 func (*Command_SubmitWorkflow) isCommand_Payload() {}
@@ -786,6 +804,8 @@ func (*Command_ResumeWorkflow) isCommand_Payload() {}
 func (*Command_GetPodEvents) isCommand_Payload() {}
 
 func (*Command_ListArchivedWorkflows) isCommand_Payload() {}
+
+func (*Command_GetPodLogs) isCommand_Payload() {}
 
 // Keepalive carries nothing. See Command.keepalive and StatusUpdate.keepalive.
 type Keepalive struct {
@@ -1427,6 +1447,166 @@ func (x *PodEventsResult) GetError() string {
 	return ""
 }
 
+// GetPodLogs asks for the tail of one pod's container logs.
+type GetPodLogs struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Names the namespace the pod is in. The connector refuses a namespace it
+	// does not serve, or one whose logs feature is off.
+	Target *ResourceTarget `protobuf:"bytes,1,opt,name=target,proto3" json:"target,omitempty"`
+	// metadata.name of the pod, as for GetPodEvents.
+	PodName string `protobuf:"bytes,2,opt,name=pod_name,json=podName,proto3" json:"pod_name,omitempty"`
+	// Containers to read, in the order their lines should come back. Empty means
+	// main, the step's own output. With more than one, each line is prefixed with
+	// its container's name and a container the pod does not have is skipped.
+	Containers []string `protobuf:"bytes,3,rep,name=containers,proto3" json:"containers,omitempty"`
+	// Trailing lines to return per container. Zero or less means the whole log.
+	TailLines int64 `protobuf:"varint,4,opt,name=tail_lines,json=tailLines,proto3" json:"tail_lines,omitempty"`
+	// Most bytes to send back in all. The connector keeps the end of the log and
+	// clamps this to its own ceiling.
+	MaxBytes      int64 `protobuf:"varint,5,opt,name=max_bytes,json=maxBytes,proto3" json:"max_bytes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetPodLogs) Reset() {
+	*x = GetPodLogs{}
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetPodLogs) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetPodLogs) ProtoMessage() {}
+
+func (x *GetPodLogs) ProtoReflect() protoreflect.Message {
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetPodLogs.ProtoReflect.Descriptor instead.
+func (*GetPodLogs) Descriptor() ([]byte, []int) {
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *GetPodLogs) GetTarget() *ResourceTarget {
+	if x != nil {
+		return x.Target
+	}
+	return nil
+}
+
+func (x *GetPodLogs) GetPodName() string {
+	if x != nil {
+		return x.PodName
+	}
+	return ""
+}
+
+func (x *GetPodLogs) GetContainers() []string {
+	if x != nil {
+		return x.Containers
+	}
+	return nil
+}
+
+func (x *GetPodLogs) GetTailLines() int64 {
+	if x != nil {
+		return x.TailLines
+	}
+	return 0
+}
+
+func (x *GetPodLogs) GetMaxBytes() int64 {
+	if x != nil {
+		return x.MaxBytes
+	}
+	return 0
+}
+
+// PodLogsResult is the connector's answer to GetPodLogs, carried on a
+// StatusUpdate (pod_logs_result) correlated by command_id.
+type PodLogsResult struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The log text, oldest line first. Empty when the pod has printed nothing.
+	Content []byte `protobuf:"bytes,1,opt,name=content,proto3" json:"content,omitempty"`
+	// True when the log was longer than max_bytes and content starts partway in.
+	Truncated bool `protobuf:"varint,2,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	// Set when the pod, or the namespace's pods, are gone: nothing to read.
+	NotFound bool `protobuf:"varint,3,opt,name=not_found,json=notFound,proto3" json:"not_found,omitempty"`
+	// Set when the read failed or was refused. Never carries cluster credentials.
+	Error         string `protobuf:"bytes,4,opt,name=error,proto3" json:"error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PodLogsResult) Reset() {
+	*x = PodLogsResult{}
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PodLogsResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PodLogsResult) ProtoMessage() {}
+
+func (x *PodLogsResult) ProtoReflect() protoreflect.Message {
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PodLogsResult.ProtoReflect.Descriptor instead.
+func (*PodLogsResult) Descriptor() ([]byte, []int) {
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *PodLogsResult) GetContent() []byte {
+	if x != nil {
+		return x.Content
+	}
+	return nil
+}
+
+func (x *PodLogsResult) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
+func (x *PodLogsResult) GetNotFound() bool {
+	if x != nil {
+		return x.NotFound
+	}
+	return false
+}
+
+func (x *PodLogsResult) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
 // ListArchivedWorkflows asks for workflows Argo kept in its archive, which only
 // argo-server serves.
 type ListArchivedWorkflows struct {
@@ -1444,7 +1624,7 @@ type ListArchivedWorkflows struct {
 
 func (x *ListArchivedWorkflows) Reset() {
 	*x = ListArchivedWorkflows{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[12]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1456,7 +1636,7 @@ func (x *ListArchivedWorkflows) String() string {
 func (*ListArchivedWorkflows) ProtoMessage() {}
 
 func (x *ListArchivedWorkflows) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[12]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1469,7 +1649,7 @@ func (x *ListArchivedWorkflows) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListArchivedWorkflows.ProtoReflect.Descriptor instead.
 func (*ListArchivedWorkflows) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{12}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ListArchivedWorkflows) GetTarget() *ResourceTarget {
@@ -1509,7 +1689,7 @@ type ListArchivedWorkflowsResult struct {
 
 func (x *ListArchivedWorkflowsResult) Reset() {
 	*x = ListArchivedWorkflowsResult{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[13]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1521,7 +1701,7 @@ func (x *ListArchivedWorkflowsResult) String() string {
 func (*ListArchivedWorkflowsResult) ProtoMessage() {}
 
 func (x *ListArchivedWorkflowsResult) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[13]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1534,7 +1714,7 @@ func (x *ListArchivedWorkflowsResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListArchivedWorkflowsResult.ProtoReflect.Descriptor instead.
 func (*ListArchivedWorkflowsResult) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{13}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ListArchivedWorkflowsResult) GetWorkflows() []*StatusUpdate {
@@ -1577,7 +1757,7 @@ type ListResources struct {
 
 func (x *ListResources) Reset() {
 	*x = ListResources{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[14]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1589,7 +1769,7 @@ func (x *ListResources) String() string {
 func (*ListResources) ProtoMessage() {}
 
 func (x *ListResources) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[14]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1602,7 +1782,7 @@ func (x *ListResources) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListResources.ProtoReflect.Descriptor instead.
 func (*ListResources) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{14}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ListResources) GetTarget() *ResourceTarget {
@@ -1655,7 +1835,7 @@ type EnsureRunIdentity struct {
 
 func (x *EnsureRunIdentity) Reset() {
 	*x = EnsureRunIdentity{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[15]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1667,7 +1847,7 @@ func (x *EnsureRunIdentity) String() string {
 func (*EnsureRunIdentity) ProtoMessage() {}
 
 func (x *EnsureRunIdentity) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[15]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1680,7 +1860,7 @@ func (x *EnsureRunIdentity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnsureRunIdentity.ProtoReflect.Descriptor instead.
 func (*EnsureRunIdentity) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{15}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *EnsureRunIdentity) GetTarget() *ResourceTarget {
@@ -1745,7 +1925,7 @@ type ReleaseRunIdentity struct {
 
 func (x *ReleaseRunIdentity) Reset() {
 	*x = ReleaseRunIdentity{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[16]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1757,7 +1937,7 @@ func (x *ReleaseRunIdentity) String() string {
 func (*ReleaseRunIdentity) ProtoMessage() {}
 
 func (x *ReleaseRunIdentity) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[16]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1770,7 +1950,7 @@ func (x *ReleaseRunIdentity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseRunIdentity.ProtoReflect.Descriptor instead.
 func (*ReleaseRunIdentity) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{16}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ReleaseRunIdentity) GetTarget() *ResourceTarget {
@@ -1819,7 +1999,7 @@ type EnsureNamespace struct {
 
 func (x *EnsureNamespace) Reset() {
 	*x = EnsureNamespace{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[17]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1831,7 +2011,7 @@ func (x *EnsureNamespace) String() string {
 func (*EnsureNamespace) ProtoMessage() {}
 
 func (x *EnsureNamespace) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[17]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1844,7 +2024,7 @@ func (x *EnsureNamespace) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnsureNamespace.ProtoReflect.Descriptor instead.
 func (*EnsureNamespace) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{17}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *EnsureNamespace) GetTarget() *ResourceTarget {
@@ -1895,7 +2075,7 @@ type ReleaseNamespace struct {
 
 func (x *ReleaseNamespace) Reset() {
 	*x = ReleaseNamespace{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[18]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1907,7 +2087,7 @@ func (x *ReleaseNamespace) String() string {
 func (*ReleaseNamespace) ProtoMessage() {}
 
 func (x *ReleaseNamespace) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[18]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1920,7 +2100,7 @@ func (x *ReleaseNamespace) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseNamespace.ProtoReflect.Descriptor instead.
 func (*ReleaseNamespace) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{18}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ReleaseNamespace) GetTarget() *ResourceTarget {
@@ -1971,7 +2151,7 @@ type UploadRunArtifact struct {
 
 func (x *UploadRunArtifact) Reset() {
 	*x = UploadRunArtifact{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[19]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1983,7 +2163,7 @@ func (x *UploadRunArtifact) String() string {
 func (*UploadRunArtifact) ProtoMessage() {}
 
 func (x *UploadRunArtifact) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[19]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1996,7 +2176,7 @@ func (x *UploadRunArtifact) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UploadRunArtifact.ProtoReflect.Descriptor instead.
 func (*UploadRunArtifact) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{19}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *UploadRunArtifact) GetTarget() *ResourceTarget {
@@ -2047,7 +2227,7 @@ type UploadRunArtifactResult struct {
 
 func (x *UploadRunArtifactResult) Reset() {
 	*x = UploadRunArtifactResult{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[20]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2059,7 +2239,7 @@ func (x *UploadRunArtifactResult) String() string {
 func (*UploadRunArtifactResult) ProtoMessage() {}
 
 func (x *UploadRunArtifactResult) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[20]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2072,7 +2252,7 @@ func (x *UploadRunArtifactResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UploadRunArtifactResult.ProtoReflect.Descriptor instead.
 func (*UploadRunArtifactResult) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{20}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *UploadRunArtifactResult) GetOk() bool {
@@ -2145,7 +2325,7 @@ type FetchArtifact struct {
 
 func (x *FetchArtifact) Reset() {
 	*x = FetchArtifact{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[21]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2157,7 +2337,7 @@ func (x *FetchArtifact) String() string {
 func (*FetchArtifact) ProtoMessage() {}
 
 func (x *FetchArtifact) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[21]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2170,7 +2350,7 @@ func (x *FetchArtifact) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FetchArtifact.ProtoReflect.Descriptor instead.
 func (*FetchArtifact) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{21}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *FetchArtifact) GetTarget() *ResourceTarget {
@@ -2232,7 +2412,7 @@ type FetchArtifactResult struct {
 
 func (x *FetchArtifactResult) Reset() {
 	*x = FetchArtifactResult{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[22]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2244,7 +2424,7 @@ func (x *FetchArtifactResult) String() string {
 func (*FetchArtifactResult) ProtoMessage() {}
 
 func (x *FetchArtifactResult) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[22]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2257,7 +2437,7 @@ func (x *FetchArtifactResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FetchArtifactResult.ProtoReflect.Descriptor instead.
 func (*FetchArtifactResult) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{22}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *FetchArtifactResult) GetOk() bool {
@@ -2300,7 +2480,7 @@ type RenewArtifactLink struct {
 
 func (x *RenewArtifactLink) Reset() {
 	*x = RenewArtifactLink{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[23]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2312,7 +2492,7 @@ func (x *RenewArtifactLink) String() string {
 func (*RenewArtifactLink) ProtoMessage() {}
 
 func (x *RenewArtifactLink) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[23]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2325,7 +2505,7 @@ func (x *RenewArtifactLink) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenewArtifactLink.ProtoReflect.Descriptor instead.
 func (*RenewArtifactLink) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{23}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *RenewArtifactLink) GetTarget() *ResourceTarget {
@@ -2370,7 +2550,7 @@ type RenewArtifactLinkResult struct {
 
 func (x *RenewArtifactLinkResult) Reset() {
 	*x = RenewArtifactLinkResult{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[24]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2382,7 +2562,7 @@ func (x *RenewArtifactLinkResult) String() string {
 func (*RenewArtifactLinkResult) ProtoMessage() {}
 
 func (x *RenewArtifactLinkResult) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[24]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2395,7 +2575,7 @@ func (x *RenewArtifactLinkResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenewArtifactLinkResult.ProtoReflect.Descriptor instead.
 func (*RenewArtifactLinkResult) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{24}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *RenewArtifactLinkResult) GetOk() bool {
@@ -2444,7 +2624,7 @@ type SourceRef struct {
 
 func (x *SourceRef) Reset() {
 	*x = SourceRef{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[25]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2456,7 +2636,7 @@ func (x *SourceRef) String() string {
 func (*SourceRef) ProtoMessage() {}
 
 func (x *SourceRef) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[25]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2469,7 +2649,7 @@ func (x *SourceRef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SourceRef.ProtoReflect.Descriptor instead.
 func (*SourceRef) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{25}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *SourceRef) GetTarget() *ResourceTarget {
@@ -2513,7 +2693,7 @@ type ListSourceItems struct {
 
 func (x *ListSourceItems) Reset() {
 	*x = ListSourceItems{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[26]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2525,7 +2705,7 @@ func (x *ListSourceItems) String() string {
 func (*ListSourceItems) ProtoMessage() {}
 
 func (x *ListSourceItems) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[26]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2538,7 +2718,7 @@ func (x *ListSourceItems) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSourceItems.ProtoReflect.Descriptor instead.
 func (*ListSourceItems) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{26}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *ListSourceItems) GetSource() *SourceRef {
@@ -2579,7 +2759,7 @@ type GetSourceItem struct {
 
 func (x *GetSourceItem) Reset() {
 	*x = GetSourceItem{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[27]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2591,7 +2771,7 @@ func (x *GetSourceItem) String() string {
 func (*GetSourceItem) ProtoMessage() {}
 
 func (x *GetSourceItem) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[27]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2604,7 +2784,7 @@ func (x *GetSourceItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSourceItem.ProtoReflect.Descriptor instead.
 func (*GetSourceItem) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{27}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *GetSourceItem) GetSource() *SourceRef {
@@ -2632,7 +2812,7 @@ type GetConnectorLogs struct {
 
 func (x *GetConnectorLogs) Reset() {
 	*x = GetConnectorLogs{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[28]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2644,7 +2824,7 @@ func (x *GetConnectorLogs) String() string {
 func (*GetConnectorLogs) ProtoMessage() {}
 
 func (x *GetConnectorLogs) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[28]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2657,7 +2837,7 @@ func (x *GetConnectorLogs) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetConnectorLogs.ProtoReflect.Descriptor instead.
 func (*GetConnectorLogs) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{28}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *GetConnectorLogs) GetTailLines() uint32 {
@@ -2684,7 +2864,7 @@ type GetConnectorLogsResult struct {
 
 func (x *GetConnectorLogsResult) Reset() {
 	*x = GetConnectorLogsResult{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[29]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2696,7 +2876,7 @@ func (x *GetConnectorLogsResult) String() string {
 func (*GetConnectorLogsResult) ProtoMessage() {}
 
 func (x *GetConnectorLogsResult) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[29]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2709,7 +2889,7 @@ func (x *GetConnectorLogsResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetConnectorLogsResult.ProtoReflect.Descriptor instead.
 func (*GetConnectorLogsResult) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{29}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *GetConnectorLogsResult) GetLines() []string {
@@ -2837,6 +3017,8 @@ type StatusUpdate struct {
 	PodEventsResult *PodEventsResult `protobuf:"bytes,26,opt,name=pod_events_result,json=podEventsResult,proto3" json:"pod_events_result,omitempty"`
 	// Set only when this update answers a ListArchivedWorkflows command.
 	ListArchivedWorkflowsResult *ListArchivedWorkflowsResult `protobuf:"bytes,27,opt,name=list_archived_workflows_result,json=listArchivedWorkflowsResult,proto3" json:"list_archived_workflows_result,omitempty"`
+	// Set only when this update answers a GetPodLogs command.
+	PodLogsResult *PodLogsResult `protobuf:"bytes,29,opt,name=pod_logs_result,json=podLogsResult,proto3" json:"pod_logs_result,omitempty"`
 	// The uid of the Workflow that owns this one, off its ownerReferences, when a
 	// step of another Workflow created it with setOwnerReference. It is what lets
 	// dagweave show the run as that run's child. Empty for a Workflow nothing owns,
@@ -2848,7 +3030,7 @@ type StatusUpdate struct {
 
 func (x *StatusUpdate) Reset() {
 	*x = StatusUpdate{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[30]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2860,7 +3042,7 @@ func (x *StatusUpdate) String() string {
 func (*StatusUpdate) ProtoMessage() {}
 
 func (x *StatusUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[30]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2873,7 +3055,7 @@ func (x *StatusUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StatusUpdate.ProtoReflect.Descriptor instead.
 func (*StatusUpdate) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{30}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *StatusUpdate) GetCommandId() string {
@@ -3065,6 +3247,13 @@ func (x *StatusUpdate) GetListArchivedWorkflowsResult() *ListArchivedWorkflowsRe
 	return nil
 }
 
+func (x *StatusUpdate) GetPodLogsResult() *PodLogsResult {
+	if x != nil {
+		return x.PodLogsResult
+	}
+	return nil
+}
+
 func (x *StatusUpdate) GetParentWorkflowUid() string {
 	if x != nil {
 		return x.ParentWorkflowUid
@@ -3090,7 +3279,7 @@ type OutputParameter struct {
 
 func (x *OutputParameter) Reset() {
 	*x = OutputParameter{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[31]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3102,7 +3291,7 @@ func (x *OutputParameter) String() string {
 func (*OutputParameter) ProtoMessage() {}
 
 func (x *OutputParameter) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[31]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3115,7 +3304,7 @@ func (x *OutputParameter) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OutputParameter.ProtoReflect.Descriptor instead.
 func (*OutputParameter) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{31}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *OutputParameter) GetName() string {
@@ -3158,7 +3347,7 @@ type NodeOutputs struct {
 
 func (x *NodeOutputs) Reset() {
 	*x = NodeOutputs{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[32]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3170,7 +3359,7 @@ func (x *NodeOutputs) String() string {
 func (*NodeOutputs) ProtoMessage() {}
 
 func (x *NodeOutputs) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[32]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3183,7 +3372,7 @@ func (x *NodeOutputs) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NodeOutputs.ProtoReflect.Descriptor instead.
 func (*NodeOutputs) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{32}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *NodeOutputs) GetNodeId() string {
@@ -3225,7 +3414,7 @@ type CommandReceipt struct {
 
 func (x *CommandReceipt) Reset() {
 	*x = CommandReceipt{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[33]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3237,7 +3426,7 @@ func (x *CommandReceipt) String() string {
 func (*CommandReceipt) ProtoMessage() {}
 
 func (x *CommandReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[33]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3250,7 +3439,7 @@ func (x *CommandReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommandReceipt.ProtoReflect.Descriptor instead.
 func (*CommandReceipt) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{33}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{35}
 }
 
 // ListResourcesResult is the connector's answer to a ListResources command,
@@ -3277,7 +3466,7 @@ type ListResourcesResult struct {
 
 func (x *ListResourcesResult) Reset() {
 	*x = ListResourcesResult{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[34]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3289,7 +3478,7 @@ func (x *ListResourcesResult) String() string {
 func (*ListResourcesResult) ProtoMessage() {}
 
 func (x *ListResourcesResult) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[34]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3302,7 +3491,7 @@ func (x *ListResourcesResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListResourcesResult.ProtoReflect.Descriptor instead.
 func (*ListResourcesResult) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{34}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *ListResourcesResult) GetItems() []*ListResourcesResult_Item {
@@ -3353,7 +3542,7 @@ type ApplyResourceResult struct {
 
 func (x *ApplyResourceResult) Reset() {
 	*x = ApplyResourceResult{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[35]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3365,7 +3554,7 @@ func (x *ApplyResourceResult) String() string {
 func (*ApplyResourceResult) ProtoMessage() {}
 
 func (x *ApplyResourceResult) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[35]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3378,7 +3567,7 @@ func (x *ApplyResourceResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApplyResourceResult.ProtoReflect.Descriptor instead.
 func (*ApplyResourceResult) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{35}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *ApplyResourceResult) GetOk() bool {
@@ -3452,7 +3641,7 @@ type RunIdentityResult struct {
 
 func (x *RunIdentityResult) Reset() {
 	*x = RunIdentityResult{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[36]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3464,7 +3653,7 @@ func (x *RunIdentityResult) String() string {
 func (*RunIdentityResult) ProtoMessage() {}
 
 func (x *RunIdentityResult) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[36]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3477,7 +3666,7 @@ func (x *RunIdentityResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunIdentityResult.ProtoReflect.Descriptor instead.
 func (*RunIdentityResult) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{36}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *RunIdentityResult) GetOk() bool {
@@ -3547,7 +3736,7 @@ type NamespaceResult struct {
 
 func (x *NamespaceResult) Reset() {
 	*x = NamespaceResult{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[37]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3559,7 +3748,7 @@ func (x *NamespaceResult) String() string {
 func (*NamespaceResult) ProtoMessage() {}
 
 func (x *NamespaceResult) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[37]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3572,7 +3761,7 @@ func (x *NamespaceResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NamespaceResult.ProtoReflect.Descriptor instead.
 func (*NamespaceResult) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{37}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *NamespaceResult) GetOk() bool {
@@ -3623,7 +3812,7 @@ type ListSourceItemsResult struct {
 
 func (x *ListSourceItemsResult) Reset() {
 	*x = ListSourceItemsResult{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[38]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3635,7 +3824,7 @@ func (x *ListSourceItemsResult) String() string {
 func (*ListSourceItemsResult) ProtoMessage() {}
 
 func (x *ListSourceItemsResult) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[38]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3648,7 +3837,7 @@ func (x *ListSourceItemsResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSourceItemsResult.ProtoReflect.Descriptor instead.
 func (*ListSourceItemsResult) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{38}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *ListSourceItemsResult) GetItems() []*ListSourceItemsResult_Item {
@@ -3689,7 +3878,7 @@ type GetSourceItemResult struct {
 
 func (x *GetSourceItemResult) Reset() {
 	*x = GetSourceItemResult{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[39]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3701,7 +3890,7 @@ func (x *GetSourceItemResult) String() string {
 func (*GetSourceItemResult) ProtoMessage() {}
 
 func (x *GetSourceItemResult) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[39]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3714,7 +3903,7 @@ func (x *GetSourceItemResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSourceItemResult.ProtoReflect.Descriptor instead.
 func (*GetSourceItemResult) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{39}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *GetSourceItemResult) GetItemJson() []byte {
@@ -3744,7 +3933,7 @@ type ReportStatusAck struct {
 
 func (x *ReportStatusAck) Reset() {
 	*x = ReportStatusAck{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[40]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3756,7 +3945,7 @@ func (x *ReportStatusAck) String() string {
 func (*ReportStatusAck) ProtoMessage() {}
 
 func (x *ReportStatusAck) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[40]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3769,7 +3958,7 @@ func (x *ReportStatusAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReportStatusAck.ProtoReflect.Descriptor instead.
 func (*ReportStatusAck) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{40}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *ReportStatusAck) GetAccepted() uint32 {
@@ -3811,16 +4000,15 @@ type ServedInstance struct {
 	// (e.g. "v1.31.2"). Empty when the discovery call failed.
 	KubernetesVersion string `protobuf:"bytes,7,opt,name=kubernetes_version,json=kubernetesVersion,proto3" json:"kubernetes_version,omitempty"`
 	// Where argo_version came from, so a reader knows how much to trust it:
-	//
-	//	"controller-metric" - the controller's own argo_workflows_version metric,
-	//	                      which is Argo reporting its own build.
-	//	"image-tag"         - the argoexec image tag on a pod Argo built, only as
-	//	                      true as the operator's image tagging.
-	//	"pre-metric"        - a controller answered in full and served no version
-	//	                      metric. That metric has shipped since v3.6.0, so the
-	//	                      install is older than that. argo_version stays
-	//	                      empty: this is a bound, not a number.
-	//	""                  - nothing was read. Says nothing about age.
+	//   "controller-metric" - the controller's own argo_workflows_version metric,
+	//                         which is Argo reporting its own build.
+	//   "image-tag"         - the argoexec image tag on a pod Argo built, only as
+	//                         true as the operator's image tagging.
+	//   "pre-metric"        - a controller answered in full and served no version
+	//                         metric. That metric has shipped since v3.6.0, so the
+	//                         install is older than that. argo_version stays
+	//                         empty: this is a bound, not a number.
+	//   ""                  - nothing was read. Says nothing about age.
 	ArgoVersionSource string `protobuf:"bytes,8,opt,name=argo_version_source,json=argoVersionSource,proto3" json:"argo_version_source,omitempty"`
 	// Whether this instance's controller is emitting spans at all, so dagweave
 	// can explain an absent link instead of rendering nothing.
@@ -3860,7 +4048,7 @@ type ServedInstance struct {
 
 func (x *ServedInstance) Reset() {
 	*x = ServedInstance{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[41]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3872,7 +4060,7 @@ func (x *ServedInstance) String() string {
 func (*ServedInstance) ProtoMessage() {}
 
 func (x *ServedInstance) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[41]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3885,7 +4073,7 @@ func (x *ServedInstance) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServedInstance.ProtoReflect.Descriptor instead.
 func (*ServedInstance) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{41}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *ServedInstance) GetArgoInstanceId() string {
@@ -4018,7 +4206,7 @@ type FeatureState struct {
 
 func (x *FeatureState) Reset() {
 	*x = FeatureState{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[42]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4030,7 +4218,7 @@ func (x *FeatureState) String() string {
 func (*FeatureState) ProtoMessage() {}
 
 func (x *FeatureState) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[42]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4043,7 +4231,7 @@ func (x *FeatureState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FeatureState.ProtoReflect.Descriptor instead.
 func (*FeatureState) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{42}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *FeatureState) GetName() string {
@@ -4097,7 +4285,7 @@ type HeartbeatRequest struct {
 
 func (x *HeartbeatRequest) Reset() {
 	*x = HeartbeatRequest{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[43]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4109,7 +4297,7 @@ func (x *HeartbeatRequest) String() string {
 func (*HeartbeatRequest) ProtoMessage() {}
 
 func (x *HeartbeatRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[43]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4122,7 +4310,7 @@ func (x *HeartbeatRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatRequest.ProtoReflect.Descriptor instead.
 func (*HeartbeatRequest) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{43}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *HeartbeatRequest) GetConnectorId() string {
@@ -4183,7 +4371,7 @@ type RunIdentityTemplate struct {
 
 func (x *RunIdentityTemplate) Reset() {
 	*x = RunIdentityTemplate{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[44]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4195,7 +4383,7 @@ func (x *RunIdentityTemplate) String() string {
 func (*RunIdentityTemplate) ProtoMessage() {}
 
 func (x *RunIdentityTemplate) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[44]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4208,7 +4396,7 @@ func (x *RunIdentityTemplate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunIdentityTemplate.ProtoReflect.Descriptor instead.
 func (*RunIdentityTemplate) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{44}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *RunIdentityTemplate) GetId() string {
@@ -4244,7 +4432,7 @@ type RunIdentityTemplateParam struct {
 
 func (x *RunIdentityTemplateParam) Reset() {
 	*x = RunIdentityTemplateParam{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[45]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4256,7 +4444,7 @@ func (x *RunIdentityTemplateParam) String() string {
 func (*RunIdentityTemplateParam) ProtoMessage() {}
 
 func (x *RunIdentityTemplateParam) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[45]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4269,7 +4457,7 @@ func (x *RunIdentityTemplateParam) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunIdentityTemplateParam.ProtoReflect.Descriptor instead.
 func (*RunIdentityTemplateParam) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{45}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *RunIdentityTemplateParam) GetName() string {
@@ -4307,7 +4495,7 @@ type HeartbeatResponse struct {
 
 func (x *HeartbeatResponse) Reset() {
 	*x = HeartbeatResponse{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[46]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4319,7 +4507,7 @@ func (x *HeartbeatResponse) String() string {
 func (*HeartbeatResponse) ProtoMessage() {}
 
 func (x *HeartbeatResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[46]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4332,7 +4520,7 @@ func (x *HeartbeatResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatResponse.ProtoReflect.Descriptor instead.
 func (*HeartbeatResponse) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{46}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *HeartbeatResponse) GetServerTime() *timestamppb.Timestamp {
@@ -4362,7 +4550,7 @@ type Directives struct {
 
 func (x *Directives) Reset() {
 	*x = Directives{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[47]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4374,7 +4562,7 @@ func (x *Directives) String() string {
 func (*Directives) ProtoMessage() {}
 
 func (x *Directives) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[47]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4387,7 +4575,7 @@ func (x *Directives) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Directives.ProtoReflect.Descriptor instead.
 func (*Directives) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{47}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *Directives) GetRequestedUpdateVersion() string {
@@ -4414,7 +4602,7 @@ type ListResourcesResult_Item struct {
 
 func (x *ListResourcesResult_Item) Reset() {
 	*x = ListResourcesResult_Item{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[53]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4426,7 +4614,7 @@ func (x *ListResourcesResult_Item) String() string {
 func (*ListResourcesResult_Item) ProtoMessage() {}
 
 func (x *ListResourcesResult_Item) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[53]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4439,7 +4627,7 @@ func (x *ListResourcesResult_Item) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListResourcesResult_Item.ProtoReflect.Descriptor instead.
 func (*ListResourcesResult_Item) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{34, 0}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{36, 0}
 }
 
 func (x *ListResourcesResult_Item) GetKind() string {
@@ -4483,7 +4671,7 @@ type ListSourceItemsResult_Item struct {
 
 func (x *ListSourceItemsResult_Item) Reset() {
 	*x = ListSourceItemsResult_Item{}
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[54]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4495,7 +4683,7 @@ func (x *ListSourceItemsResult_Item) String() string {
 func (*ListSourceItemsResult_Item) ProtoMessage() {}
 
 func (x *ListSourceItemsResult_Item) ProtoReflect() protoreflect.Message {
-	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[54]
+	mi := &file_dagweave_connector_v1_connector_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4508,7 +4696,7 @@ func (x *ListSourceItemsResult_Item) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSourceItemsResult_Item.ProtoReflect.Descriptor instead.
 func (*ListSourceItemsResult_Item) Descriptor() ([]byte, []int) {
-	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{38, 0}
+	return file_dagweave_connector_v1_connector_proto_rawDescGZIP(), []int{40, 0}
 }
 
 func (x *ListSourceItemsResult_Item) GetId() string {
@@ -4536,7 +4724,7 @@ const file_dagweave_connector_v1_connector_proto_rawDesc = "" +
 	"\x15serves_artifact_bytes\x18\x03 \x01(\bR\x13servesArtifactBytes\x12'\n" +
 	"\x0fwants_keepalive\x18\x04 \x01(\bR\x0ewantsKeepalive\x122\n" +
 	"\x15renews_artifact_links\x18\x05 \x01(\bR\x13renewsArtifactLinks\x12#\n" +
-	"\rcontrols_runs\x18\x06 \x01(\bR\fcontrolsRuns\"\xf0\r\n" +
+	"\rcontrols_runs\x18\x06 \x01(\bR\fcontrolsRuns\"\xb7\x0e\n" +
 	"\aCommand\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\tR\tcommandId\x12f\n" +
@@ -4560,7 +4748,9 @@ const file_dagweave_connector_v1_connector_proto_rawDesc = "" +
 	"\x0eretry_workflow\x18\x12 \x01(\v2$.dagweave.connector.v1.RetryWorkflowH\x00R\rretryWorkflow\x12P\n" +
 	"\x0fresume_workflow\x18\x13 \x01(\v2%.dagweave.connector.v1.ResumeWorkflowH\x00R\x0eresumeWorkflow\x12K\n" +
 	"\x0eget_pod_events\x18\x14 \x01(\v2#.dagweave.connector.v1.GetPodEventsH\x00R\fgetPodEvents\x12f\n" +
-	"\x17list_archived_workflows\x18\x15 \x01(\v2,.dagweave.connector.v1.ListArchivedWorkflowsH\x00R\x15listArchivedWorkflowsB\t\n" +
+	"\x17list_archived_workflows\x18\x15 \x01(\v2,.dagweave.connector.v1.ListArchivedWorkflowsH\x00R\x15listArchivedWorkflows\x12E\n" +
+	"\fget_pod_logs\x18\x16 \x01(\v2!.dagweave.connector.v1.GetPodLogsH\x00R\n" +
+	"getPodLogsB\t\n" +
 	"\apayload\"\v\n" +
 	"\tKeepalive\"{\n" +
 	"\x15ApplyWorkflowTemplate\x12=\n" +
@@ -4607,7 +4797,22 @@ const file_dagweave_connector_v1_connector_proto_rawDesc = "" +
 	"\tlast_seen\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\blastSeen\"`\n" +
 	"\x0fPodEventsResult\x127\n" +
 	"\x06events\x18\x01 \x03(\v2\x1f.dagweave.connector.v1.PodEventR\x06events\x12\x14\n" +
-	"\x05error\x18\x02 \x01(\tR\x05error\"\x8d\x01\n" +
+	"\x05error\x18\x02 \x01(\tR\x05error\"\xc2\x01\n" +
+	"\n" +
+	"GetPodLogs\x12=\n" +
+	"\x06target\x18\x01 \x01(\v2%.dagweave.connector.v1.ResourceTargetR\x06target\x12\x19\n" +
+	"\bpod_name\x18\x02 \x01(\tR\apodName\x12\x1e\n" +
+	"\n" +
+	"containers\x18\x03 \x03(\tR\n" +
+	"containers\x12\x1d\n" +
+	"\n" +
+	"tail_lines\x18\x04 \x01(\x03R\ttailLines\x12\x1b\n" +
+	"\tmax_bytes\x18\x05 \x01(\x03R\bmaxBytes\"z\n" +
+	"\rPodLogsResult\x12\x18\n" +
+	"\acontent\x18\x01 \x01(\fR\acontent\x12\x1c\n" +
+	"\ttruncated\x18\x02 \x01(\bR\ttruncated\x12\x1b\n" +
+	"\tnot_found\x18\x03 \x01(\bR\bnotFound\x12\x14\n" +
+	"\x05error\x18\x04 \x01(\tR\x05error\"\x8d\x01\n" +
 	"\x15ListArchivedWorkflows\x12=\n" +
 	"\x06target\x18\x01 \x01(\v2%.dagweave.connector.v1.ResourceTargetR\x06target\x12\x1f\n" +
 	"\vname_prefix\x18\x02 \x01(\tR\n" +
@@ -4696,7 +4901,7 @@ const file_dagweave_connector_v1_connector_proto_rawDesc = "" +
 	"\x05lines\x18\x01 \x03(\tR\x05lines\x12\x1c\n" +
 	"\ttruncated\x18\x02 \x01(\bR\ttruncated\x12\x19\n" +
 	"\bpod_name\x18\x03 \x01(\tR\apodName\x12\x14\n" +
-	"\x05error\x18\x04 \x01(\tR\x05error\"\xfe\x0f\n" +
+	"\x05error\x18\x04 \x01(\tR\x05error\"\xcc\x10\n" +
 	"\fStatusUpdate\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\tR\tcommandId\x12E\n" +
@@ -4729,7 +4934,8 @@ const file_dagweave_connector_v1_connector_proto_rawDesc = "" +
 	"\tkeepalive\x18\x18 \x01(\v2 .dagweave.connector.v1.KeepaliveR\tkeepalive\x12k\n" +
 	"\x1arenew_artifact_link_result\x18\x19 \x01(\v2..dagweave.connector.v1.RenewArtifactLinkResultR\x17renewArtifactLinkResult\x12R\n" +
 	"\x11pod_events_result\x18\x1a \x01(\v2&.dagweave.connector.v1.PodEventsResultR\x0fpodEventsResult\x12w\n" +
-	"\x1elist_archived_workflows_result\x18\x1b \x01(\v22.dagweave.connector.v1.ListArchivedWorkflowsResultR\x1blistArchivedWorkflowsResult\x12.\n" +
+	"\x1elist_archived_workflows_result\x18\x1b \x01(\v22.dagweave.connector.v1.ListArchivedWorkflowsResultR\x1blistArchivedWorkflowsResult\x12L\n" +
+	"\x0fpod_logs_result\x18\x1d \x01(\v2$.dagweave.connector.v1.PodLogsResultR\rpodLogsResult\x12.\n" +
 	"\x13parent_workflow_uid\x18\x1c \x01(\tR\x11parentWorkflowUid\"u\n" +
 	"\x0fOutputParameter\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
@@ -4864,7 +5070,7 @@ func file_dagweave_connector_v1_connector_proto_rawDescGZIP() []byte {
 }
 
 var file_dagweave_connector_v1_connector_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_dagweave_connector_v1_connector_proto_msgTypes = make([]protoimpl.MessageInfo, 56)
+var file_dagweave_connector_v1_connector_proto_msgTypes = make([]protoimpl.MessageInfo, 58)
 var file_dagweave_connector_v1_connector_proto_goTypes = []any{
 	(TracingState)(0),                   // 0: dagweave.connector.v1.TracingState
 	(TraceBackend)(0),                   // 1: dagweave.connector.v1.TraceBackend
@@ -4881,154 +5087,159 @@ var file_dagweave_connector_v1_connector_proto_goTypes = []any{
 	(*GetPodEvents)(nil),                // 12: dagweave.connector.v1.GetPodEvents
 	(*PodEvent)(nil),                    // 13: dagweave.connector.v1.PodEvent
 	(*PodEventsResult)(nil),             // 14: dagweave.connector.v1.PodEventsResult
-	(*ListArchivedWorkflows)(nil),       // 15: dagweave.connector.v1.ListArchivedWorkflows
-	(*ListArchivedWorkflowsResult)(nil), // 16: dagweave.connector.v1.ListArchivedWorkflowsResult
-	(*ListResources)(nil),               // 17: dagweave.connector.v1.ListResources
-	(*EnsureRunIdentity)(nil),           // 18: dagweave.connector.v1.EnsureRunIdentity
-	(*ReleaseRunIdentity)(nil),          // 19: dagweave.connector.v1.ReleaseRunIdentity
-	(*EnsureNamespace)(nil),             // 20: dagweave.connector.v1.EnsureNamespace
-	(*ReleaseNamespace)(nil),            // 21: dagweave.connector.v1.ReleaseNamespace
-	(*UploadRunArtifact)(nil),           // 22: dagweave.connector.v1.UploadRunArtifact
-	(*UploadRunArtifactResult)(nil),     // 23: dagweave.connector.v1.UploadRunArtifactResult
-	(*FetchArtifact)(nil),               // 24: dagweave.connector.v1.FetchArtifact
-	(*FetchArtifactResult)(nil),         // 25: dagweave.connector.v1.FetchArtifactResult
-	(*RenewArtifactLink)(nil),           // 26: dagweave.connector.v1.RenewArtifactLink
-	(*RenewArtifactLinkResult)(nil),     // 27: dagweave.connector.v1.RenewArtifactLinkResult
-	(*SourceRef)(nil),                   // 28: dagweave.connector.v1.SourceRef
-	(*ListSourceItems)(nil),             // 29: dagweave.connector.v1.ListSourceItems
-	(*GetSourceItem)(nil),               // 30: dagweave.connector.v1.GetSourceItem
-	(*GetConnectorLogs)(nil),            // 31: dagweave.connector.v1.GetConnectorLogs
-	(*GetConnectorLogsResult)(nil),      // 32: dagweave.connector.v1.GetConnectorLogsResult
-	(*StatusUpdate)(nil),                // 33: dagweave.connector.v1.StatusUpdate
-	(*OutputParameter)(nil),             // 34: dagweave.connector.v1.OutputParameter
-	(*NodeOutputs)(nil),                 // 35: dagweave.connector.v1.NodeOutputs
-	(*CommandReceipt)(nil),              // 36: dagweave.connector.v1.CommandReceipt
-	(*ListResourcesResult)(nil),         // 37: dagweave.connector.v1.ListResourcesResult
-	(*ApplyResourceResult)(nil),         // 38: dagweave.connector.v1.ApplyResourceResult
-	(*RunIdentityResult)(nil),           // 39: dagweave.connector.v1.RunIdentityResult
-	(*NamespaceResult)(nil),             // 40: dagweave.connector.v1.NamespaceResult
-	(*ListSourceItemsResult)(nil),       // 41: dagweave.connector.v1.ListSourceItemsResult
-	(*GetSourceItemResult)(nil),         // 42: dagweave.connector.v1.GetSourceItemResult
-	(*ReportStatusAck)(nil),             // 43: dagweave.connector.v1.ReportStatusAck
-	(*ServedInstance)(nil),              // 44: dagweave.connector.v1.ServedInstance
-	(*FeatureState)(nil),                // 45: dagweave.connector.v1.FeatureState
-	(*HeartbeatRequest)(nil),            // 46: dagweave.connector.v1.HeartbeatRequest
-	(*RunIdentityTemplate)(nil),         // 47: dagweave.connector.v1.RunIdentityTemplate
-	(*RunIdentityTemplateParam)(nil),    // 48: dagweave.connector.v1.RunIdentityTemplateParam
-	(*HeartbeatResponse)(nil),           // 49: dagweave.connector.v1.HeartbeatResponse
-	(*Directives)(nil),                  // 50: dagweave.connector.v1.Directives
-	nil,                                 // 51: dagweave.connector.v1.SubmitWorkflow.RunAnnotationsEntry
-	nil,                                 // 52: dagweave.connector.v1.SubmitWorkflow.RunLabelsEntry
-	nil,                                 // 53: dagweave.connector.v1.EnsureRunIdentity.ParamsEntry
-	nil,                                 // 54: dagweave.connector.v1.EnsureRunIdentity.LabelsEntry
-	nil,                                 // 55: dagweave.connector.v1.EnsureNamespace.LabelsEntry
-	(*ListResourcesResult_Item)(nil),    // 56: dagweave.connector.v1.ListResourcesResult.Item
-	(*ListSourceItemsResult_Item)(nil),  // 57: dagweave.connector.v1.ListSourceItemsResult.Item
-	nil,                                 // 58: dagweave.connector.v1.ListSourceItemsResult.Item.PreviewEntry
-	(*ResourceTarget)(nil),              // 59: dagweave.connector.v1.ResourceTarget
-	(*timestamppb.Timestamp)(nil),       // 60: google.protobuf.Timestamp
-	(*WorkflowRef)(nil),                 // 61: dagweave.connector.v1.WorkflowRef
-	(WorkflowPhase)(0),                  // 62: dagweave.connector.v1.WorkflowPhase
-	(*NodeStatus)(nil),                  // 63: dagweave.connector.v1.NodeStatus
-	(*ArtifactRef)(nil),                 // 64: dagweave.connector.v1.ArtifactRef
-	(*LogRef)(nil),                      // 65: dagweave.connector.v1.LogRef
+	(*GetPodLogs)(nil),                  // 15: dagweave.connector.v1.GetPodLogs
+	(*PodLogsResult)(nil),               // 16: dagweave.connector.v1.PodLogsResult
+	(*ListArchivedWorkflows)(nil),       // 17: dagweave.connector.v1.ListArchivedWorkflows
+	(*ListArchivedWorkflowsResult)(nil), // 18: dagweave.connector.v1.ListArchivedWorkflowsResult
+	(*ListResources)(nil),               // 19: dagweave.connector.v1.ListResources
+	(*EnsureRunIdentity)(nil),           // 20: dagweave.connector.v1.EnsureRunIdentity
+	(*ReleaseRunIdentity)(nil),          // 21: dagweave.connector.v1.ReleaseRunIdentity
+	(*EnsureNamespace)(nil),             // 22: dagweave.connector.v1.EnsureNamespace
+	(*ReleaseNamespace)(nil),            // 23: dagweave.connector.v1.ReleaseNamespace
+	(*UploadRunArtifact)(nil),           // 24: dagweave.connector.v1.UploadRunArtifact
+	(*UploadRunArtifactResult)(nil),     // 25: dagweave.connector.v1.UploadRunArtifactResult
+	(*FetchArtifact)(nil),               // 26: dagweave.connector.v1.FetchArtifact
+	(*FetchArtifactResult)(nil),         // 27: dagweave.connector.v1.FetchArtifactResult
+	(*RenewArtifactLink)(nil),           // 28: dagweave.connector.v1.RenewArtifactLink
+	(*RenewArtifactLinkResult)(nil),     // 29: dagweave.connector.v1.RenewArtifactLinkResult
+	(*SourceRef)(nil),                   // 30: dagweave.connector.v1.SourceRef
+	(*ListSourceItems)(nil),             // 31: dagweave.connector.v1.ListSourceItems
+	(*GetSourceItem)(nil),               // 32: dagweave.connector.v1.GetSourceItem
+	(*GetConnectorLogs)(nil),            // 33: dagweave.connector.v1.GetConnectorLogs
+	(*GetConnectorLogsResult)(nil),      // 34: dagweave.connector.v1.GetConnectorLogsResult
+	(*StatusUpdate)(nil),                // 35: dagweave.connector.v1.StatusUpdate
+	(*OutputParameter)(nil),             // 36: dagweave.connector.v1.OutputParameter
+	(*NodeOutputs)(nil),                 // 37: dagweave.connector.v1.NodeOutputs
+	(*CommandReceipt)(nil),              // 38: dagweave.connector.v1.CommandReceipt
+	(*ListResourcesResult)(nil),         // 39: dagweave.connector.v1.ListResourcesResult
+	(*ApplyResourceResult)(nil),         // 40: dagweave.connector.v1.ApplyResourceResult
+	(*RunIdentityResult)(nil),           // 41: dagweave.connector.v1.RunIdentityResult
+	(*NamespaceResult)(nil),             // 42: dagweave.connector.v1.NamespaceResult
+	(*ListSourceItemsResult)(nil),       // 43: dagweave.connector.v1.ListSourceItemsResult
+	(*GetSourceItemResult)(nil),         // 44: dagweave.connector.v1.GetSourceItemResult
+	(*ReportStatusAck)(nil),             // 45: dagweave.connector.v1.ReportStatusAck
+	(*ServedInstance)(nil),              // 46: dagweave.connector.v1.ServedInstance
+	(*FeatureState)(nil),                // 47: dagweave.connector.v1.FeatureState
+	(*HeartbeatRequest)(nil),            // 48: dagweave.connector.v1.HeartbeatRequest
+	(*RunIdentityTemplate)(nil),         // 49: dagweave.connector.v1.RunIdentityTemplate
+	(*RunIdentityTemplateParam)(nil),    // 50: dagweave.connector.v1.RunIdentityTemplateParam
+	(*HeartbeatResponse)(nil),           // 51: dagweave.connector.v1.HeartbeatResponse
+	(*Directives)(nil),                  // 52: dagweave.connector.v1.Directives
+	nil,                                 // 53: dagweave.connector.v1.SubmitWorkflow.RunAnnotationsEntry
+	nil,                                 // 54: dagweave.connector.v1.SubmitWorkflow.RunLabelsEntry
+	nil,                                 // 55: dagweave.connector.v1.EnsureRunIdentity.ParamsEntry
+	nil,                                 // 56: dagweave.connector.v1.EnsureRunIdentity.LabelsEntry
+	nil,                                 // 57: dagweave.connector.v1.EnsureNamespace.LabelsEntry
+	(*ListResourcesResult_Item)(nil),    // 58: dagweave.connector.v1.ListResourcesResult.Item
+	(*ListSourceItemsResult_Item)(nil),  // 59: dagweave.connector.v1.ListSourceItemsResult.Item
+	nil,                                 // 60: dagweave.connector.v1.ListSourceItemsResult.Item.PreviewEntry
+	(*ResourceTarget)(nil),              // 61: dagweave.connector.v1.ResourceTarget
+	(*timestamppb.Timestamp)(nil),       // 62: google.protobuf.Timestamp
+	(*WorkflowRef)(nil),                 // 63: dagweave.connector.v1.WorkflowRef
+	(WorkflowPhase)(0),                  // 64: dagweave.connector.v1.WorkflowPhase
+	(*NodeStatus)(nil),                  // 65: dagweave.connector.v1.NodeStatus
+	(*ArtifactRef)(nil),                 // 66: dagweave.connector.v1.ArtifactRef
+	(*LogRef)(nil),                      // 67: dagweave.connector.v1.LogRef
 }
 var file_dagweave_connector_v1_connector_proto_depIdxs = []int32{
 	6,  // 0: dagweave.connector.v1.Command.apply_workflow_template:type_name -> dagweave.connector.v1.ApplyWorkflowTemplate
 	7,  // 1: dagweave.connector.v1.Command.submit_workflow:type_name -> dagweave.connector.v1.SubmitWorkflow
 	8,  // 2: dagweave.connector.v1.Command.apply_cron_workflow:type_name -> dagweave.connector.v1.ApplyCronWorkflow
 	9,  // 3: dagweave.connector.v1.Command.delete_resource:type_name -> dagweave.connector.v1.DeleteResource
-	17, // 4: dagweave.connector.v1.Command.list_resources:type_name -> dagweave.connector.v1.ListResources
-	29, // 5: dagweave.connector.v1.Command.list_source_items:type_name -> dagweave.connector.v1.ListSourceItems
-	30, // 6: dagweave.connector.v1.Command.get_source_item:type_name -> dagweave.connector.v1.GetSourceItem
-	31, // 7: dagweave.connector.v1.Command.get_connector_logs:type_name -> dagweave.connector.v1.GetConnectorLogs
-	18, // 8: dagweave.connector.v1.Command.ensure_run_identity:type_name -> dagweave.connector.v1.EnsureRunIdentity
-	19, // 9: dagweave.connector.v1.Command.release_run_identity:type_name -> dagweave.connector.v1.ReleaseRunIdentity
-	20, // 10: dagweave.connector.v1.Command.ensure_namespace:type_name -> dagweave.connector.v1.EnsureNamespace
-	21, // 11: dagweave.connector.v1.Command.release_namespace:type_name -> dagweave.connector.v1.ReleaseNamespace
-	22, // 12: dagweave.connector.v1.Command.upload_run_artifact:type_name -> dagweave.connector.v1.UploadRunArtifact
-	24, // 13: dagweave.connector.v1.Command.fetch_artifact:type_name -> dagweave.connector.v1.FetchArtifact
+	19, // 4: dagweave.connector.v1.Command.list_resources:type_name -> dagweave.connector.v1.ListResources
+	31, // 5: dagweave.connector.v1.Command.list_source_items:type_name -> dagweave.connector.v1.ListSourceItems
+	32, // 6: dagweave.connector.v1.Command.get_source_item:type_name -> dagweave.connector.v1.GetSourceItem
+	33, // 7: dagweave.connector.v1.Command.get_connector_logs:type_name -> dagweave.connector.v1.GetConnectorLogs
+	20, // 8: dagweave.connector.v1.Command.ensure_run_identity:type_name -> dagweave.connector.v1.EnsureRunIdentity
+	21, // 9: dagweave.connector.v1.Command.release_run_identity:type_name -> dagweave.connector.v1.ReleaseRunIdentity
+	22, // 10: dagweave.connector.v1.Command.ensure_namespace:type_name -> dagweave.connector.v1.EnsureNamespace
+	23, // 11: dagweave.connector.v1.Command.release_namespace:type_name -> dagweave.connector.v1.ReleaseNamespace
+	24, // 12: dagweave.connector.v1.Command.upload_run_artifact:type_name -> dagweave.connector.v1.UploadRunArtifact
+	26, // 13: dagweave.connector.v1.Command.fetch_artifact:type_name -> dagweave.connector.v1.FetchArtifact
 	5,  // 14: dagweave.connector.v1.Command.keepalive:type_name -> dagweave.connector.v1.Keepalive
-	26, // 15: dagweave.connector.v1.Command.renew_artifact_link:type_name -> dagweave.connector.v1.RenewArtifactLink
+	28, // 15: dagweave.connector.v1.Command.renew_artifact_link:type_name -> dagweave.connector.v1.RenewArtifactLink
 	10, // 16: dagweave.connector.v1.Command.retry_workflow:type_name -> dagweave.connector.v1.RetryWorkflow
 	11, // 17: dagweave.connector.v1.Command.resume_workflow:type_name -> dagweave.connector.v1.ResumeWorkflow
 	12, // 18: dagweave.connector.v1.Command.get_pod_events:type_name -> dagweave.connector.v1.GetPodEvents
-	15, // 19: dagweave.connector.v1.Command.list_archived_workflows:type_name -> dagweave.connector.v1.ListArchivedWorkflows
-	59, // 20: dagweave.connector.v1.ApplyWorkflowTemplate.target:type_name -> dagweave.connector.v1.ResourceTarget
-	59, // 21: dagweave.connector.v1.SubmitWorkflow.target:type_name -> dagweave.connector.v1.ResourceTarget
-	51, // 22: dagweave.connector.v1.SubmitWorkflow.run_annotations:type_name -> dagweave.connector.v1.SubmitWorkflow.RunAnnotationsEntry
-	52, // 23: dagweave.connector.v1.SubmitWorkflow.run_labels:type_name -> dagweave.connector.v1.SubmitWorkflow.RunLabelsEntry
-	59, // 24: dagweave.connector.v1.ApplyCronWorkflow.target:type_name -> dagweave.connector.v1.ResourceTarget
-	59, // 25: dagweave.connector.v1.DeleteResource.target:type_name -> dagweave.connector.v1.ResourceTarget
-	59, // 26: dagweave.connector.v1.RetryWorkflow.target:type_name -> dagweave.connector.v1.ResourceTarget
-	59, // 27: dagweave.connector.v1.ResumeWorkflow.target:type_name -> dagweave.connector.v1.ResourceTarget
-	59, // 28: dagweave.connector.v1.GetPodEvents.target:type_name -> dagweave.connector.v1.ResourceTarget
-	60, // 29: dagweave.connector.v1.PodEvent.first_seen:type_name -> google.protobuf.Timestamp
-	60, // 30: dagweave.connector.v1.PodEvent.last_seen:type_name -> google.protobuf.Timestamp
-	13, // 31: dagweave.connector.v1.PodEventsResult.events:type_name -> dagweave.connector.v1.PodEvent
-	59, // 32: dagweave.connector.v1.ListArchivedWorkflows.target:type_name -> dagweave.connector.v1.ResourceTarget
-	33, // 33: dagweave.connector.v1.ListArchivedWorkflowsResult.workflows:type_name -> dagweave.connector.v1.StatusUpdate
-	59, // 34: dagweave.connector.v1.ListResources.target:type_name -> dagweave.connector.v1.ResourceTarget
-	59, // 35: dagweave.connector.v1.EnsureRunIdentity.target:type_name -> dagweave.connector.v1.ResourceTarget
-	53, // 36: dagweave.connector.v1.EnsureRunIdentity.params:type_name -> dagweave.connector.v1.EnsureRunIdentity.ParamsEntry
-	54, // 37: dagweave.connector.v1.EnsureRunIdentity.labels:type_name -> dagweave.connector.v1.EnsureRunIdentity.LabelsEntry
-	59, // 38: dagweave.connector.v1.ReleaseRunIdentity.target:type_name -> dagweave.connector.v1.ResourceTarget
-	59, // 39: dagweave.connector.v1.EnsureNamespace.target:type_name -> dagweave.connector.v1.ResourceTarget
-	55, // 40: dagweave.connector.v1.EnsureNamespace.labels:type_name -> dagweave.connector.v1.EnsureNamespace.LabelsEntry
-	59, // 41: dagweave.connector.v1.ReleaseNamespace.target:type_name -> dagweave.connector.v1.ResourceTarget
-	59, // 42: dagweave.connector.v1.UploadRunArtifact.target:type_name -> dagweave.connector.v1.ResourceTarget
-	59, // 43: dagweave.connector.v1.FetchArtifact.target:type_name -> dagweave.connector.v1.ResourceTarget
-	59, // 44: dagweave.connector.v1.RenewArtifactLink.target:type_name -> dagweave.connector.v1.ResourceTarget
-	59, // 45: dagweave.connector.v1.SourceRef.target:type_name -> dagweave.connector.v1.ResourceTarget
-	28, // 46: dagweave.connector.v1.ListSourceItems.source:type_name -> dagweave.connector.v1.SourceRef
-	28, // 47: dagweave.connector.v1.GetSourceItem.source:type_name -> dagweave.connector.v1.SourceRef
-	61, // 48: dagweave.connector.v1.StatusUpdate.workflow_ref:type_name -> dagweave.connector.v1.WorkflowRef
-	62, // 49: dagweave.connector.v1.StatusUpdate.phase:type_name -> dagweave.connector.v1.WorkflowPhase
-	60, // 50: dagweave.connector.v1.StatusUpdate.started_at:type_name -> google.protobuf.Timestamp
-	60, // 51: dagweave.connector.v1.StatusUpdate.finished_at:type_name -> google.protobuf.Timestamp
-	63, // 52: dagweave.connector.v1.StatusUpdate.nodes:type_name -> dagweave.connector.v1.NodeStatus
-	64, // 53: dagweave.connector.v1.StatusUpdate.artifacts:type_name -> dagweave.connector.v1.ArtifactRef
-	65, // 54: dagweave.connector.v1.StatusUpdate.logs:type_name -> dagweave.connector.v1.LogRef
-	37, // 55: dagweave.connector.v1.StatusUpdate.list_result:type_name -> dagweave.connector.v1.ListResourcesResult
-	38, // 56: dagweave.connector.v1.StatusUpdate.apply_result:type_name -> dagweave.connector.v1.ApplyResourceResult
-	41, // 57: dagweave.connector.v1.StatusUpdate.list_source_items_result:type_name -> dagweave.connector.v1.ListSourceItemsResult
-	42, // 58: dagweave.connector.v1.StatusUpdate.get_source_item_result:type_name -> dagweave.connector.v1.GetSourceItemResult
-	32, // 59: dagweave.connector.v1.StatusUpdate.connector_logs_result:type_name -> dagweave.connector.v1.GetConnectorLogsResult
-	39, // 60: dagweave.connector.v1.StatusUpdate.run_identity_result:type_name -> dagweave.connector.v1.RunIdentityResult
-	40, // 61: dagweave.connector.v1.StatusUpdate.namespace_result:type_name -> dagweave.connector.v1.NamespaceResult
-	23, // 62: dagweave.connector.v1.StatusUpdate.upload_run_artifact_result:type_name -> dagweave.connector.v1.UploadRunArtifactResult
-	36, // 63: dagweave.connector.v1.StatusUpdate.command_receipt:type_name -> dagweave.connector.v1.CommandReceipt
-	25, // 64: dagweave.connector.v1.StatusUpdate.fetch_artifact_result:type_name -> dagweave.connector.v1.FetchArtifactResult
-	34, // 65: dagweave.connector.v1.StatusUpdate.output_parameters:type_name -> dagweave.connector.v1.OutputParameter
-	35, // 66: dagweave.connector.v1.StatusUpdate.node_outputs:type_name -> dagweave.connector.v1.NodeOutputs
-	5,  // 67: dagweave.connector.v1.StatusUpdate.keepalive:type_name -> dagweave.connector.v1.Keepalive
-	27, // 68: dagweave.connector.v1.StatusUpdate.renew_artifact_link_result:type_name -> dagweave.connector.v1.RenewArtifactLinkResult
-	14, // 69: dagweave.connector.v1.StatusUpdate.pod_events_result:type_name -> dagweave.connector.v1.PodEventsResult
-	16, // 70: dagweave.connector.v1.StatusUpdate.list_archived_workflows_result:type_name -> dagweave.connector.v1.ListArchivedWorkflowsResult
-	34, // 71: dagweave.connector.v1.NodeOutputs.parameters:type_name -> dagweave.connector.v1.OutputParameter
-	56, // 72: dagweave.connector.v1.ListResourcesResult.items:type_name -> dagweave.connector.v1.ListResourcesResult.Item
-	57, // 73: dagweave.connector.v1.ListSourceItemsResult.items:type_name -> dagweave.connector.v1.ListSourceItemsResult.Item
-	0,  // 74: dagweave.connector.v1.ServedInstance.tracing_state:type_name -> dagweave.connector.v1.TracingState
-	1,  // 75: dagweave.connector.v1.ServedInstance.trace_backend:type_name -> dagweave.connector.v1.TraceBackend
-	45, // 76: dagweave.connector.v1.ServedInstance.features:type_name -> dagweave.connector.v1.FeatureState
-	2,  // 77: dagweave.connector.v1.ServedInstance.dra_api_state:type_name -> dagweave.connector.v1.DraApiState
-	44, // 78: dagweave.connector.v1.HeartbeatRequest.served_instances:type_name -> dagweave.connector.v1.ServedInstance
-	47, // 79: dagweave.connector.v1.HeartbeatRequest.run_identity_templates:type_name -> dagweave.connector.v1.RunIdentityTemplate
-	48, // 80: dagweave.connector.v1.RunIdentityTemplate.params:type_name -> dagweave.connector.v1.RunIdentityTemplateParam
-	60, // 81: dagweave.connector.v1.HeartbeatResponse.server_time:type_name -> google.protobuf.Timestamp
-	50, // 82: dagweave.connector.v1.HeartbeatResponse.directives:type_name -> dagweave.connector.v1.Directives
-	58, // 83: dagweave.connector.v1.ListSourceItemsResult.Item.preview:type_name -> dagweave.connector.v1.ListSourceItemsResult.Item.PreviewEntry
-	3,  // 84: dagweave.connector.v1.ConnectorService.Commands:input_type -> dagweave.connector.v1.CommandStreamRequest
-	33, // 85: dagweave.connector.v1.ConnectorService.ReportStatus:input_type -> dagweave.connector.v1.StatusUpdate
-	46, // 86: dagweave.connector.v1.ConnectorService.Heartbeat:input_type -> dagweave.connector.v1.HeartbeatRequest
-	4,  // 87: dagweave.connector.v1.ConnectorService.Commands:output_type -> dagweave.connector.v1.Command
-	43, // 88: dagweave.connector.v1.ConnectorService.ReportStatus:output_type -> dagweave.connector.v1.ReportStatusAck
-	49, // 89: dagweave.connector.v1.ConnectorService.Heartbeat:output_type -> dagweave.connector.v1.HeartbeatResponse
-	87, // [87:90] is the sub-list for method output_type
-	84, // [84:87] is the sub-list for method input_type
-	84, // [84:84] is the sub-list for extension type_name
-	84, // [84:84] is the sub-list for extension extendee
-	0,  // [0:84] is the sub-list for field type_name
+	17, // 19: dagweave.connector.v1.Command.list_archived_workflows:type_name -> dagweave.connector.v1.ListArchivedWorkflows
+	15, // 20: dagweave.connector.v1.Command.get_pod_logs:type_name -> dagweave.connector.v1.GetPodLogs
+	61, // 21: dagweave.connector.v1.ApplyWorkflowTemplate.target:type_name -> dagweave.connector.v1.ResourceTarget
+	61, // 22: dagweave.connector.v1.SubmitWorkflow.target:type_name -> dagweave.connector.v1.ResourceTarget
+	53, // 23: dagweave.connector.v1.SubmitWorkflow.run_annotations:type_name -> dagweave.connector.v1.SubmitWorkflow.RunAnnotationsEntry
+	54, // 24: dagweave.connector.v1.SubmitWorkflow.run_labels:type_name -> dagweave.connector.v1.SubmitWorkflow.RunLabelsEntry
+	61, // 25: dagweave.connector.v1.ApplyCronWorkflow.target:type_name -> dagweave.connector.v1.ResourceTarget
+	61, // 26: dagweave.connector.v1.DeleteResource.target:type_name -> dagweave.connector.v1.ResourceTarget
+	61, // 27: dagweave.connector.v1.RetryWorkflow.target:type_name -> dagweave.connector.v1.ResourceTarget
+	61, // 28: dagweave.connector.v1.ResumeWorkflow.target:type_name -> dagweave.connector.v1.ResourceTarget
+	61, // 29: dagweave.connector.v1.GetPodEvents.target:type_name -> dagweave.connector.v1.ResourceTarget
+	62, // 30: dagweave.connector.v1.PodEvent.first_seen:type_name -> google.protobuf.Timestamp
+	62, // 31: dagweave.connector.v1.PodEvent.last_seen:type_name -> google.protobuf.Timestamp
+	13, // 32: dagweave.connector.v1.PodEventsResult.events:type_name -> dagweave.connector.v1.PodEvent
+	61, // 33: dagweave.connector.v1.GetPodLogs.target:type_name -> dagweave.connector.v1.ResourceTarget
+	61, // 34: dagweave.connector.v1.ListArchivedWorkflows.target:type_name -> dagweave.connector.v1.ResourceTarget
+	35, // 35: dagweave.connector.v1.ListArchivedWorkflowsResult.workflows:type_name -> dagweave.connector.v1.StatusUpdate
+	61, // 36: dagweave.connector.v1.ListResources.target:type_name -> dagweave.connector.v1.ResourceTarget
+	61, // 37: dagweave.connector.v1.EnsureRunIdentity.target:type_name -> dagweave.connector.v1.ResourceTarget
+	55, // 38: dagweave.connector.v1.EnsureRunIdentity.params:type_name -> dagweave.connector.v1.EnsureRunIdentity.ParamsEntry
+	56, // 39: dagweave.connector.v1.EnsureRunIdentity.labels:type_name -> dagweave.connector.v1.EnsureRunIdentity.LabelsEntry
+	61, // 40: dagweave.connector.v1.ReleaseRunIdentity.target:type_name -> dagweave.connector.v1.ResourceTarget
+	61, // 41: dagweave.connector.v1.EnsureNamespace.target:type_name -> dagweave.connector.v1.ResourceTarget
+	57, // 42: dagweave.connector.v1.EnsureNamespace.labels:type_name -> dagweave.connector.v1.EnsureNamespace.LabelsEntry
+	61, // 43: dagweave.connector.v1.ReleaseNamespace.target:type_name -> dagweave.connector.v1.ResourceTarget
+	61, // 44: dagweave.connector.v1.UploadRunArtifact.target:type_name -> dagweave.connector.v1.ResourceTarget
+	61, // 45: dagweave.connector.v1.FetchArtifact.target:type_name -> dagweave.connector.v1.ResourceTarget
+	61, // 46: dagweave.connector.v1.RenewArtifactLink.target:type_name -> dagweave.connector.v1.ResourceTarget
+	61, // 47: dagweave.connector.v1.SourceRef.target:type_name -> dagweave.connector.v1.ResourceTarget
+	30, // 48: dagweave.connector.v1.ListSourceItems.source:type_name -> dagweave.connector.v1.SourceRef
+	30, // 49: dagweave.connector.v1.GetSourceItem.source:type_name -> dagweave.connector.v1.SourceRef
+	63, // 50: dagweave.connector.v1.StatusUpdate.workflow_ref:type_name -> dagweave.connector.v1.WorkflowRef
+	64, // 51: dagweave.connector.v1.StatusUpdate.phase:type_name -> dagweave.connector.v1.WorkflowPhase
+	62, // 52: dagweave.connector.v1.StatusUpdate.started_at:type_name -> google.protobuf.Timestamp
+	62, // 53: dagweave.connector.v1.StatusUpdate.finished_at:type_name -> google.protobuf.Timestamp
+	65, // 54: dagweave.connector.v1.StatusUpdate.nodes:type_name -> dagweave.connector.v1.NodeStatus
+	66, // 55: dagweave.connector.v1.StatusUpdate.artifacts:type_name -> dagweave.connector.v1.ArtifactRef
+	67, // 56: dagweave.connector.v1.StatusUpdate.logs:type_name -> dagweave.connector.v1.LogRef
+	39, // 57: dagweave.connector.v1.StatusUpdate.list_result:type_name -> dagweave.connector.v1.ListResourcesResult
+	40, // 58: dagweave.connector.v1.StatusUpdate.apply_result:type_name -> dagweave.connector.v1.ApplyResourceResult
+	43, // 59: dagweave.connector.v1.StatusUpdate.list_source_items_result:type_name -> dagweave.connector.v1.ListSourceItemsResult
+	44, // 60: dagweave.connector.v1.StatusUpdate.get_source_item_result:type_name -> dagweave.connector.v1.GetSourceItemResult
+	34, // 61: dagweave.connector.v1.StatusUpdate.connector_logs_result:type_name -> dagweave.connector.v1.GetConnectorLogsResult
+	41, // 62: dagweave.connector.v1.StatusUpdate.run_identity_result:type_name -> dagweave.connector.v1.RunIdentityResult
+	42, // 63: dagweave.connector.v1.StatusUpdate.namespace_result:type_name -> dagweave.connector.v1.NamespaceResult
+	25, // 64: dagweave.connector.v1.StatusUpdate.upload_run_artifact_result:type_name -> dagweave.connector.v1.UploadRunArtifactResult
+	38, // 65: dagweave.connector.v1.StatusUpdate.command_receipt:type_name -> dagweave.connector.v1.CommandReceipt
+	27, // 66: dagweave.connector.v1.StatusUpdate.fetch_artifact_result:type_name -> dagweave.connector.v1.FetchArtifactResult
+	36, // 67: dagweave.connector.v1.StatusUpdate.output_parameters:type_name -> dagweave.connector.v1.OutputParameter
+	37, // 68: dagweave.connector.v1.StatusUpdate.node_outputs:type_name -> dagweave.connector.v1.NodeOutputs
+	5,  // 69: dagweave.connector.v1.StatusUpdate.keepalive:type_name -> dagweave.connector.v1.Keepalive
+	29, // 70: dagweave.connector.v1.StatusUpdate.renew_artifact_link_result:type_name -> dagweave.connector.v1.RenewArtifactLinkResult
+	14, // 71: dagweave.connector.v1.StatusUpdate.pod_events_result:type_name -> dagweave.connector.v1.PodEventsResult
+	18, // 72: dagweave.connector.v1.StatusUpdate.list_archived_workflows_result:type_name -> dagweave.connector.v1.ListArchivedWorkflowsResult
+	16, // 73: dagweave.connector.v1.StatusUpdate.pod_logs_result:type_name -> dagweave.connector.v1.PodLogsResult
+	36, // 74: dagweave.connector.v1.NodeOutputs.parameters:type_name -> dagweave.connector.v1.OutputParameter
+	58, // 75: dagweave.connector.v1.ListResourcesResult.items:type_name -> dagweave.connector.v1.ListResourcesResult.Item
+	59, // 76: dagweave.connector.v1.ListSourceItemsResult.items:type_name -> dagweave.connector.v1.ListSourceItemsResult.Item
+	0,  // 77: dagweave.connector.v1.ServedInstance.tracing_state:type_name -> dagweave.connector.v1.TracingState
+	1,  // 78: dagweave.connector.v1.ServedInstance.trace_backend:type_name -> dagweave.connector.v1.TraceBackend
+	47, // 79: dagweave.connector.v1.ServedInstance.features:type_name -> dagweave.connector.v1.FeatureState
+	2,  // 80: dagweave.connector.v1.ServedInstance.dra_api_state:type_name -> dagweave.connector.v1.DraApiState
+	46, // 81: dagweave.connector.v1.HeartbeatRequest.served_instances:type_name -> dagweave.connector.v1.ServedInstance
+	49, // 82: dagweave.connector.v1.HeartbeatRequest.run_identity_templates:type_name -> dagweave.connector.v1.RunIdentityTemplate
+	50, // 83: dagweave.connector.v1.RunIdentityTemplate.params:type_name -> dagweave.connector.v1.RunIdentityTemplateParam
+	62, // 84: dagweave.connector.v1.HeartbeatResponse.server_time:type_name -> google.protobuf.Timestamp
+	52, // 85: dagweave.connector.v1.HeartbeatResponse.directives:type_name -> dagweave.connector.v1.Directives
+	60, // 86: dagweave.connector.v1.ListSourceItemsResult.Item.preview:type_name -> dagweave.connector.v1.ListSourceItemsResult.Item.PreviewEntry
+	3,  // 87: dagweave.connector.v1.ConnectorService.Commands:input_type -> dagweave.connector.v1.CommandStreamRequest
+	35, // 88: dagweave.connector.v1.ConnectorService.ReportStatus:input_type -> dagweave.connector.v1.StatusUpdate
+	48, // 89: dagweave.connector.v1.ConnectorService.Heartbeat:input_type -> dagweave.connector.v1.HeartbeatRequest
+	4,  // 90: dagweave.connector.v1.ConnectorService.Commands:output_type -> dagweave.connector.v1.Command
+	45, // 91: dagweave.connector.v1.ConnectorService.ReportStatus:output_type -> dagweave.connector.v1.ReportStatusAck
+	51, // 92: dagweave.connector.v1.ConnectorService.Heartbeat:output_type -> dagweave.connector.v1.HeartbeatResponse
+	90, // [90:93] is the sub-list for method output_type
+	87, // [87:90] is the sub-list for method input_type
+	87, // [87:87] is the sub-list for extension type_name
+	87, // [87:87] is the sub-list for extension extendee
+	0,  // [0:87] is the sub-list for field type_name
 }
 
 func init() { file_dagweave_connector_v1_connector_proto_init() }
@@ -5058,6 +5269,7 @@ func file_dagweave_connector_v1_connector_proto_init() {
 		(*Command_ResumeWorkflow)(nil),
 		(*Command_GetPodEvents)(nil),
 		(*Command_ListArchivedWorkflows)(nil),
+		(*Command_GetPodLogs)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -5065,7 +5277,7 @@ func file_dagweave_connector_v1_connector_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_dagweave_connector_v1_connector_proto_rawDesc), len(file_dagweave_connector_v1_connector_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   56,
+			NumMessages:   58,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
