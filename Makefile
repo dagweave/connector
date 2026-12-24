@@ -339,7 +339,7 @@ K3D_CLUSTER ?= connector-dev
 # Keep in step with hack/enrol-cluster-test.sh, which installs this tag and then
 # proves a connector enrols against it. This is not go.mod's version: go.mod pins a
 # Go client library and this installs a server, and they move separately.
-ARGO_VERSION ?= v4.1.6
+ARGO_VERSION ?= v4.1.8
 ARGO_NAMESPACE ?= argo
 
 .PHONY: k3d-up
