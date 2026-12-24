@@ -227,7 +227,7 @@ block never needs cluster scope for its own sake.
   - get
   - list
   - watch
-# Two readers, both under the status feature. internal/status/mapping.go joins a workflow's pods to its nodes for per-node requests, limits and container starts, and reads them from an informer over the pods carrying Argo's workflow label (cmd/main.go), so list and watch: a list per workflow on every reconnect would be heavy API traffic. internal/channel/clusterversion.go lists them uncached for the Argo version, and the heartbeat runs that scan only for a connection with this feature on, so status off means no version reported and no refused list to report it. No code path names a pod, so no get. Still no pods/log, because nothing here reads one: Vector tails the files off the node under its own ClusterRole and the connector's own lines come from internal/selflog.
+# Two readers, both under the status feature. internal/status/mapping.go joins a workflow's pods to its nodes for per-node requests, limits and container starts, and reads them from an informer over the pods carrying Argo's workflow label (cmd/main.go), so list and watch: a list per workflow on every reconnect would be heavy API traffic. internal/channel/clusterversion.go lists them uncached for the Argo version, and the heartbeat runs that scan only for a connection with this feature on, so status off means no version reported and no refused list to report it. No code path names a pod, so no get. The pods/log grant belongs to the logs feature, below.
 - apiGroups:
   - ""
   resources:
@@ -250,6 +250,16 @@ block never needs cluster scope for its own sake.
   verbs:
   - get
   - list
+{{- end }}
+{{- if $f.logs }}
+# --- Feature "logs": read the log of one workflow pod ------------------------
+# GetPodLogs reads a pod's container log through the API, as argo-server does, so run logs show with no Vector sink and no Loki. get and nothing else: the pod is named by Argo's own formula, so no list or watch is needed.
+- apiGroups:
+  - ""
+  resources:
+  - pods/log
+  verbs:
+  - get
 {{- end }}
 {{- if and (or $f.artifacts $f.artifactUploads) .pins }}
 {{- if $names }}

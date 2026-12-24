@@ -210,6 +210,12 @@ message Command {
     // with a StatusUpdate whose list_archived_workflows_result is set and whose
     // command_id echoes this command.
     ListArchivedWorkflows list_archived_workflows = 21;
+
+    // Read the log of one workflow pod through the Kubernetes API, as argo-server
+    // does for `argo logs`. Sent only to a connector whose served instance reports
+    // the podLogs feature. The connector answers with a StatusUpdate whose
+    // pod_logs_result is set and whose command_id echoes this command.
+    GetPodLogs get_pod_logs = 22;
   }
 }
 
@@ -339,6 +345,44 @@ message PodEventsResult {
 
   // Set when the read failed or was refused. Never carries cluster credentials.
   string error = 2;
+}
+
+// GetPodLogs asks for the tail of one pod's container logs.
+message GetPodLogs {
+  // Names the namespace the pod is in. The connector refuses a namespace it
+  // does not serve, or one whose logs feature is off.
+  ResourceTarget target = 1;
+
+  // metadata.name of the pod, as for GetPodEvents.
+  string pod_name = 2;
+
+  // Containers to read, in the order their lines should come back. Empty means
+  // main, the step's own output. With more than one, each line is prefixed with
+  // its container's name and a container the pod does not have is skipped.
+  repeated string containers = 3;
+
+  // Trailing lines to return per container. Zero or less means the whole log.
+  int64 tail_lines = 4;
+
+  // Most bytes to send back in all. The connector keeps the end of the log and
+  // clamps this to its own ceiling.
+  int64 max_bytes = 5;
+}
+
+// PodLogsResult is the connector's answer to GetPodLogs, carried on a
+// StatusUpdate (pod_logs_result) correlated by command_id.
+message PodLogsResult {
+  // The log text, oldest line first. Empty when the pod has printed nothing.
+  bytes content = 1;
+
+  // True when the log was longer than max_bytes and content starts partway in.
+  bool truncated = 2;
+
+  // Set when the pod, or the namespace's pods, are gone: nothing to read.
+  bool not_found = 3;
+
+  // Set when the read failed or was refused. Never carries cluster credentials.
+  string error = 4;
 }
 
 // ListArchivedWorkflows asks for workflows Argo kept in its archive, which only
@@ -827,6 +871,9 @@ message StatusUpdate {
 
   // Set only when this update answers a ListArchivedWorkflows command.
   ListArchivedWorkflowsResult list_archived_workflows_result = 27;
+
+  // Set only when this update answers a GetPodLogs command.
+  PodLogsResult pod_logs_result = 29;
 
   // The uid of the Workflow that owns this one, off its ownerReferences, when a
   // step of another Workflow created it with setOwnerReference. It is what lets

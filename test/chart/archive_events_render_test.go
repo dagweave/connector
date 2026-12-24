@@ -51,6 +51,31 @@ func TestEventsGrantFollowsTheStatusFeature(t *testing.T) {
 	}
 }
 
+func podLogRuleFound(t *testing.T, sets ...string) bool {
+	t.Helper()
+	for _, r := range render(t, sets...) {
+		for _, rule := range r.Rules {
+			if slices.Contains(rule.Resources, "pods/log") {
+				if !slices.Equal(rule.Verbs, []string{"get"}) {
+					t.Errorf("pods/log verbs = %v, want exactly get", rule.Verbs)
+				}
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Run logs are read through pods/log, so the grant follows the logs feature.
+func TestPodLogsGrantFollowsTheLogsFeature(t *testing.T) {
+	if !podLogRuleFound(t, "--set", "features.logs=true") {
+		t.Error("features.logs=true renders no pods/log rule, so run logs are refused by the API server")
+	}
+	if podLogRuleFound(t, "--set", "features.logs=false") {
+		t.Error("features.logs=false still renders a pods/log rule")
+	}
+}
+
 // Opting in to the archive adds an env var, and a CA and a token ride Secrets.
 func TestArgoServerSettingsReachTheConnector(t *testing.T) {
 	out := renderRaw(t, "--set", "argoServer.url=https://argo-server.argo.svc:2746",

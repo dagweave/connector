@@ -215,6 +215,10 @@ type Runner struct {
 	// argo-server URL was set, and the archive feature is reported off.
 	Archive ArchiveReader
 
+	// PodLogs reads a workflow pod's container logs for GetPodLogs. Nil means the
+	// podLogs feature is reported off.
+	PodLogs PodLogReader
+
 	// AdoptedRunLogs is the chart saying its Vector also ships runs dagweave did not start.
 	AdoptedRunLogs bool
 
@@ -693,7 +697,8 @@ func (r *Runner) servedInstances(ctx context.Context) ([]*connectorv1.ServedInst
 		toggles := append(featureStates(conn.Spec.Features),
 			&connectorv1.FeatureState{Name: adoptedRunLogsFeature, Enabled: r.AdoptedRunLogs},
 			&connectorv1.FeatureState{Name: podEventsFeature, Enabled: r.Reader != nil && features.FromToggles(conn.Spec.Features).Enabled(features.Status)},
-			&connectorv1.FeatureState{Name: archiveFeature, Enabled: r.Archive != nil && features.FromToggles(conn.Spec.Features).Enabled(features.Status)})
+			&connectorv1.FeatureState{Name: archiveFeature, Enabled: r.Archive != nil && features.FromToggles(conn.Spec.Features).Enabled(features.Status)},
+			&connectorv1.FeatureState{Name: podLogsFeature, Enabled: r.PodLogs != nil && features.FromToggles(conn.Spec.Features).Enabled(features.Logs)})
 		si := &connectorv1.ServedInstance{
 			ArgoInstanceId: conn.Spec.ArgoInstanceID,
 			Namespace:      namespace,
@@ -974,6 +979,10 @@ func (r *Runner) receiveCommands(ctx context.Context, s *session, sink StatusSin
 		}
 		if lal := cmd.GetListArchivedWorkflows(); lal != nil {
 			r.reportListArchived(ctx, cmd, lal, sink)
+			continue
+		}
+		if gpl := cmd.GetGetPodLogs(); gpl != nil {
+			r.reportPodLogs(ctx, cmd, gpl, sink)
 			continue
 		}
 		if gcl := cmd.GetGetConnectorLogs(); gcl != nil {

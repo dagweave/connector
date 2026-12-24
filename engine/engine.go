@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	metricsclient "k8s.io/metrics/pkg/client/clientset/versioned"
@@ -277,8 +278,15 @@ func Run(ctx context.Context, cfg *rest.Config, o Options) error {
 		archiveReader = archive.Reader{Client: archiveClient}
 	}
 
+	kubeClient, err := kubernetes.NewForConfig(mgr.GetConfig())
+	if err != nil {
+		return fmt.Errorf("build Kubernetes client: %w", err)
+	}
+
 	channelRunner := &channel.Runner{
 		Archive: archiveReader,
+		// Reads pod logs through the API, so the logs feature works with no Vector and no Loki.
+		PodLogs: channel.ClientsetPodLogs{Clientset: kubeClient},
 		Client:  mgr.GetClient(),
 		// Uncached, or the version and tracing scans would watch every pod and
 		// every workflow in the cluster.
