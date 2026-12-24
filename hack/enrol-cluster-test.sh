@@ -39,7 +39,7 @@ connector_endpoint="https://host.k3d.internal:${tls_port}"
 # because a test that floats to the newest Argo stops testing this connector.
 # Without the CRDs the leader dies on "if kind is a CRD, it should be installed
 # before calling Start ... CronWorkflow" and never enrols.
-argo_version="${ENROL_TEST_ARGO_VERSION:-v4.1.6}"
+argo_version="${ENROL_TEST_ARGO_VERSION:-v4.1.8}"
 argo_manifest="https://github.com/argoproj/argo-workflows/releases/download/${argo_version}/quick-start-minimal.yaml"
 
 need() { command -v "$1" >/dev/null 2>&1 || { echo "enrol-cluster-test: $1 is not on PATH." >&2; exit 1; }; }
