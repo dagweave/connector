@@ -153,6 +153,12 @@ message NodeStatus {
   // Where the template came from when it was a templateRef into a
   // WorkflowTemplate or ClusterWorkflowTemplate. Unset otherwise.
   NodeTemplateRef template_ref = 19;
+
+  // How long a Suspend node waits before it resumes by itself: the duration as
+  // written in the step's template, which may be a parameter and not a plain
+  // time. Unset for a Suspend step with no duration, for every other node type,
+  // and from a connector too old to send it.
+  optional string suspend_duration = 20;
 }
 
 // NodeTemplateRef is Argo's node.templateRef: a template inside a

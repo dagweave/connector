@@ -452,6 +452,7 @@ fetched out-of-band when a user drills in.
 | `name`    | string          | node/step/template display name |
 | `phase`   | `WorkflowPhase` | current phase of this node |
 | `message` | string          | short message, e.g. an error or exit summary |
+| `suspend_duration` | string (optional) | a timed Suspend step's duration as written in its template, possibly an unresolved parameter; unset for a Suspend with no duration, other node types and older connectors |
 
 ### ArtifactRef
 

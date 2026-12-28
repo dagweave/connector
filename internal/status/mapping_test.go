@@ -471,7 +471,7 @@ func TestDAGNodeCarriesItsShapeAndTemplateRef(t *testing.T) {
 		},
 		"wf-2": {ID: "wf-2", Name: "wf.test", DisplayName: "test", Type: wfv1.NodeTypePod, BoundaryID: "wf", TemplateName: "test"},
 	}
-	byID := nodesByID(mapNodes(nodes, nil, nil, "ns", nil, nil))
+	byID := nodesByID(mapNodes(&wfv1.Workflow{ObjectMeta: metav1.ObjectMeta{Namespace: "ns"}}, nodes, nil, nil, nil))
 
 	root := byID["wf"]
 	if root.GetParentId() != "" || root.GetNodeType() != "DAG" || root.GetTemplateName() != "main" || root.GetTemplateRef() != nil {
@@ -507,7 +507,7 @@ func TestStepsWorkflowKeepsItsStepGroups(t *testing.T) {
 		"s-g1":  {ID: "s-g1", Name: "s[1]", DisplayName: "[1]", Type: wfv1.NodeTypeStepGroup, BoundaryID: "s", TemplateName: "main", Children: []string{"s-bye"}},
 		"s-bye": {ID: "s-bye", Name: "s[1].bye", DisplayName: "bye", Type: wfv1.NodeTypePod, BoundaryID: "s", TemplateName: "echo"},
 	}
-	out := mapNodes(nodes, nil, nil, "ns", nil, nil)
+	out := mapNodes(&wfv1.Workflow{ObjectMeta: metav1.ObjectMeta{Namespace: "ns"}}, nodes, nil, nil, nil)
 	if len(out) != len(nodes) {
 		t.Fatalf("nodes = %d, want %d", len(out), len(nodes))
 	}
@@ -536,7 +536,7 @@ func TestExitHandlerHasItsOwnBoundary(t *testing.T) {
 		"wf-exit-0": {ID: "wf-exit-0", Name: "wf.onExit[0]", DisplayName: "[0]", Type: wfv1.NodeTypeStepGroup, BoundaryID: "wf-exit", Children: []string{"wf-exit-1"}},
 		"wf-exit-1": {ID: "wf-exit-1", Name: "wf.onExit[0].notify", DisplayName: "notify", Type: wfv1.NodeTypePod, BoundaryID: "wf-exit", TemplateName: "notify"},
 	}
-	byID := nodesByID(mapNodes(nodes, nil, nil, "ns", nil, nil))
+	byID := nodesByID(mapNodes(&wfv1.Workflow{ObjectMeta: metav1.ObjectMeta{Namespace: "ns"}}, nodes, nil, nil, nil))
 
 	if exit := byID["wf-exit"]; exit.GetParentId() != "" || exit.GetNodeType() != "Steps" {
 		t.Errorf("exit handler = %+v, want a root Steps node", exit)
