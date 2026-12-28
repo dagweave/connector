@@ -366,6 +366,11 @@ namespace per run only on `cluster`: a namespace-scoped Argo controller cannot
 watch a namespace that did not exist when it started. The connector reports what
 was declared and guesses nothing, so unknown is refused like namespaced.
 
+An ArgoConnection yields one entry per namespace in its `spec.namespaces`, in that
+order, or a single entry with an empty `namespace` when the list is empty. So
+`argo_instance_id` repeats across entries, and an entry is identified by the id and
+the namespace together. Entries from one connection differ only in `namespace`.
+
 `trace_url_template` and `workflow_trace_url_template` (string) carry the
 ArgoConnection's `spec.traceURLTemplate` and `spec.workflowTraceURLTemplate`
 verbatim, so dagweave can deep-link a run's nodes and the run itself to the
