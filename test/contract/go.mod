@@ -10,7 +10,7 @@ require (
 	github.com/go-logr/logr v1.4.3
 	google.golang.org/protobuf v1.36.12-0.20260120151049-f2248ac996af
 	k8s.io/api v0.36.0
-	k8s.io/apiextensions-apiserver v0.36.0
+	k8s.io/apiextensions-apiserver v0.38.0
 	k8s.io/apimachinery v0.36.0
 	k8s.io/client-go v0.36.0
 	sigs.k8s.io/controller-runtime v0.24.1
@@ -116,3 +116,5 @@ require (
 
 replace github.com/dagweave/connector => ../..
 
+// dagweave is on Kubernetes 0.38, which no controller-runtime release builds against yet.
+replace sigs.k8s.io/controller-runtime => sigs.k8s.io/controller-runtime v0.25.1-0.20261228095620-b9db1f1c40dc
