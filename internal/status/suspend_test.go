@@ -66,9 +66,10 @@ func TestSuspendDurationFromTheSpec(t *testing.T) {
 // An inline template has no name, so it is found on the step or task that declares it.
 func TestSuspendDurationFromAnInlineTemplate(t *testing.T) {
 	inline := func(d string) *wfv1.Template { t := suspendTmpl("", d); return &t }
-	child := func(id, display, boundary string) wfv1.NodeStatus {
+	// The display name is no guide to the step: a template can set its own.
+	child := func(id, name, boundary string) wfv1.NodeStatus {
 		n := suspendNode(id, "")
-		n.DisplayName, n.BoundaryID = display, boundary
+		n.Name, n.DisplayName, n.BoundaryID = name, "Wait a bit", boundary
 		return n
 	}
 	wf := &wfv1.Workflow{
@@ -80,13 +81,13 @@ func TestSuspendDurationFromAnInlineTemplate(t *testing.T) {
 			}}}},
 		}},
 		Status: wfv1.WorkflowStatus{Nodes: wfv1.Nodes{
-			"root":    {ID: "root", Type: wfv1.NodeTypeSteps, TemplateName: "main", TemplateScope: "local/" + logWF},
-			"plain":   child("plain", "pause", "root"),
-			"looped":  child("looped", "pause(0:a)", "root"),
-			"approve": child("approve", "approve", "root"),
-			"nested":  {ID: "nested", DisplayName: "nested", Type: wfv1.NodeTypeDAG, BoundaryID: "root", TemplateScope: "local/" + logWF},
-			"deep":    child("deep", "deep", "nested"),
-			"orphan":  child("orphan", "pause", "gone"),
+			"root":    {ID: "root", Name: logWF, Type: wfv1.NodeTypeSteps, TemplateName: "main", TemplateScope: "local/" + logWF},
+			"plain":   child("plain", logWF+"[0].pause", "root"),
+			"looped":  child("looped", logWF+"[0].pause(0:a)", "root"),
+			"approve": child("approve", logWF+"[0].approve", "root"),
+			"nested":  {ID: "nested", Name: logWF + "[0].nested(0)", DisplayName: "Nested", Type: wfv1.NodeTypeDAG, BoundaryID: "root", TemplateScope: "local/" + logWF},
+			"deep":    child("deep", logWF+"[0].nested(0).deep", "nested"),
+			"orphan":  child("orphan", logWF+"[0].pause", "gone"),
 		}},
 	}
 	wf.Name = logWF

@@ -173,8 +173,10 @@ func nodeTemplate(wf *wfv1.Workflow, nodes wfv1.Nodes, n wfv1.NodeStatus) *wfv1.
 	if parent == nil {
 		return nil
 	}
-	// Loops and retries suffix the step's name with "(...)".
-	name, _, _ := strings.Cut(n.DisplayName, "(")
+	// Argo names the node "<parent>[0].<step>" or "<parent>.<task>", and loops and
+	// retries add "(...)". The display name won't do: a template can set its own.
+	name, _, _ := strings.Cut(strings.TrimPrefix(n.Name, boundary.Name), "(")
+	_, name, _ = strings.Cut(name, ".")
 	for _, group := range parent.Steps {
 		for _, step := range group.Steps {
 			if step.Name == name {
