@@ -660,7 +660,8 @@ func (r *Runner) recordEnrollment(ctx context.Context, connectorID string) error
 
 // servedInstances lists the ArgoConnections the connector currently serves and
 // maps each to a ServedInstance for the heartbeat's topology report. Each
-// ArgoConnection yields one entry: its argo instance id, its (first) target
+// ArgoConnection yields one entry per target namespace, in spec order, or one
+// with an empty namespace when it lists none: its argo instance id, the
 // namespace, a derived health signal, and whether Argo is tracing it. Health is
 // read from the connection's "Ready" condition when present, otherwise it
 // defaults to healthy so a connection with no reported status is not treated as
@@ -699,26 +700,32 @@ func (r *Runner) servedInstances(ctx context.Context) ([]*connectorv1.ServedInst
 			&connectorv1.FeatureState{Name: podEventsFeature, Enabled: r.Reader != nil && features.FromToggles(conn.Spec.Features).Enabled(features.Status)},
 			&connectorv1.FeatureState{Name: archiveFeature, Enabled: r.Archive != nil && features.FromToggles(conn.Spec.Features).Enabled(features.Status)},
 			&connectorv1.FeatureState{Name: podLogsFeature, Enabled: r.PodLogs != nil && features.FromToggles(conn.Spec.Features).Enabled(features.Logs)})
-		si := &connectorv1.ServedInstance{
-			ArgoInstanceId: conn.Spec.ArgoInstanceID,
-			Namespace:      namespace,
-			Healthy:        connectionHealthy(conn),
-			// Reported as the operator declared it, and left empty when they did not.
-			ArgoInstallScope:         conn.Spec.ArgoInstallScope,
-			TraceUrlTemplate:         conn.Spec.TraceURLTemplate,
-			WorkflowTraceUrlTemplate: conn.Spec.WorkflowTraceURLTemplate,
-			TraceBackendUrl:          conn.Spec.TraceBackendURL,
-			TraceBackend:             traceBackend(conn.Spec.TraceBackend),
-			TraceBackendDatasource:   conn.Spec.TraceBackendDatasource,
-			ArgoVersion:              scan.argoVersion,
-			ArgoVersionSource:        scan.versionSource,
-			KubernetesVersion:        r.cluster.kubeVersion,
-			DraApiVersion:            r.cluster.draVersion,
-			DraApiState:              r.cluster.draState,
-			Features:                 toggles,
-			TracingState:             scan.tracing,
+		namespaces := conn.Spec.Namespaces
+		if len(namespaces) == 0 {
+			namespaces = []string{""}
 		}
-		out = append(out, si)
+		for _, ns := range namespaces {
+			si := &connectorv1.ServedInstance{
+				ArgoInstanceId: conn.Spec.ArgoInstanceID,
+				Namespace:      ns,
+				Healthy:        connectionHealthy(conn),
+				// Reported as the operator declared it, and left empty when they did not.
+				ArgoInstallScope:         conn.Spec.ArgoInstallScope,
+				TraceUrlTemplate:         conn.Spec.TraceURLTemplate,
+				WorkflowTraceUrlTemplate: conn.Spec.WorkflowTraceURLTemplate,
+				TraceBackendUrl:          conn.Spec.TraceBackendURL,
+				TraceBackend:             traceBackend(conn.Spec.TraceBackend),
+				TraceBackendDatasource:   conn.Spec.TraceBackendDatasource,
+				ArgoVersion:              scan.argoVersion,
+				ArgoVersionSource:        scan.versionSource,
+				KubernetesVersion:        r.cluster.kubeVersion,
+				DraApiVersion:            r.cluster.draVersion,
+				DraApiState:              r.cluster.draState,
+				Features:                 toggles,
+				TracingState:             scan.tracing,
+			}
+			out = append(out, si)
+		}
 	}
 	// Rebuilt each beat, so a deleted connection's scan goes with it.
 	r.scans = scans
