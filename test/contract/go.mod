@@ -116,7 +116,6 @@ require (
 
 replace github.com/dagweave/connector => ../..
 
-
 // dagweave is on Kubernetes 0.38, which no controller-runtime release compiles against yet
 // (its fake client, used here). Drop these once one does.
 replace (
