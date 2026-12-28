@@ -20,6 +20,7 @@ import (
 	"context"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -462,4 +463,111 @@ func TestVersionScanIsReusedBetweenBeats(t *testing.T) {
 		r.scans[k] = s
 	}
 	beat("beat once the scan is scanTTL old", true)
+}
+
+// A connection serves every namespace in its list, so the heartbeat has to name
+// each one: dagweave refuses a run in a namespace it was never told about.
+func TestServedInstancesReportsEveryNamespace(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := connectorv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("connector scheme: %v", err)
+	}
+	conn := &connectorv1alpha1.ArgoConnection{
+		ObjectMeta: metav1.ObjectMeta{Name: "two", Namespace: "argo"},
+		Spec: connectorv1alpha1.ArgoConnectionSpec{
+			ArgoInstanceID:   "inst-two",
+			Namespaces:       []string{"a", "b"},
+			ArgoInstallScope: "cluster",
+			TraceURLTemplate: "https://jaeger.example.test/{traceId}",
+			TraceBackendURL:  "https://jaeger.example.test",
+			TraceBackend:     traceBackendJaeger,
+			Features:         connectorv1alpha1.FeatureToggles{Submit: true, Artifacts: true},
+		},
+	}
+	r := &Runner{Client: fakeclient.NewClientBuilder().WithScheme(scheme).WithObjects(conn).Build()}
+
+	got, err := r.servedInstances(context.Background())
+	if err != nil {
+		t.Fatalf("servedInstances: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("served instances = %d, want 2", len(got))
+	}
+	if a, b := got[0].GetNamespace(), got[1].GetNamespace(); a != "a" || b != "b" {
+		t.Errorf("namespaces = %q, %q, want a, b", a, b)
+	}
+	if id := got[0].GetArgoInstanceId(); id != "inst-two" {
+		t.Errorf("instance id = %q, want inst-two", id)
+	}
+	levelled := proto.Clone(got[1]).(*connectorv1.ServedInstance)
+	levelled.Namespace = got[0].GetNamespace()
+	if !proto.Equal(got[0], levelled) {
+		t.Errorf("entries differ in more than namespace:\n%v\n%v", got[0], got[1])
+	}
+}
+
+func TestServedInstancesWithoutNamespacesReportsOneEmpty(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := connectorv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("connector scheme: %v", err)
+	}
+	conn := &connectorv1alpha1.ArgoConnection{
+		ObjectMeta: metav1.ObjectMeta{Name: "none", Namespace: "argo"},
+		Spec:       connectorv1alpha1.ArgoConnectionSpec{ArgoInstanceID: "inst-none"},
+	}
+	r := &Runner{Client: fakeclient.NewClientBuilder().WithScheme(scheme).WithObjects(conn).Build()}
+
+	got, err := r.servedInstances(context.Background())
+	if err != nil {
+		t.Fatalf("servedInstances: %v", err)
+	}
+	if len(got) != 1 || got[0].GetNamespace() != "" || got[0].GetArgoInstanceId() != "inst-none" {
+		t.Fatalf("served instances = %v, want one for inst-none with an empty namespace", got)
+	}
+}
+
+// The version scan belongs to the connection, so a second namespace costs no
+// further pod lists.
+func TestServedInstancesScansOncePerConnection(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := connectorv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("connector scheme: %v", err)
+	}
+	beat := func(namespaces ...string) ([]*connectorv1.ServedInstance, int) {
+		t.Helper()
+		conn := &connectorv1alpha1.ArgoConnection{
+			ObjectMeta: metav1.ObjectMeta{Name: "argo", Namespace: "argo"},
+			Spec: connectorv1alpha1.ArgoConnectionSpec{
+				ArgoInstanceID: "inst-argo",
+				Namespaces:     namespaces,
+				Features:       connectorv1alpha1.FeatureToggles{Status: true},
+			},
+		}
+		pods := &podListCounter{Reader: fakeclient.NewClientBuilder().
+			WithObjects(legacyWorkflowPod("a", "score-daily-abc", "v4.1.0")).Build()}
+		r := &Runner{
+			Client:       fakeclient.NewClientBuilder().WithScheme(scheme).WithObjects(conn).Build(),
+			Reader:       pods,
+			ScrapeClient: metricsScrapeClient(),
+		}
+		got, err := r.servedInstances(context.Background())
+		if err != nil {
+			t.Fatalf("servedInstances: %v", err)
+		}
+		return got, pods.podLists
+	}
+
+	_, oneLists := beat("a")
+	got, twoLists := beat("a", "b")
+	if oneLists == 0 || twoLists != oneLists {
+		t.Errorf("pod lists = %d for two namespaces, %d for one, want equal and above zero", twoLists, oneLists)
+	}
+	if len(got) != 2 {
+		t.Fatalf("served instances = %d, want 2", len(got))
+	}
+	for _, si := range got {
+		if v := si.GetArgoVersion(); v != "v4.1.0" {
+			t.Errorf("namespace %q: version %q, want v4.1.0", si.GetNamespace(), v)
+		}
+	}
 }

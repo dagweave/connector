@@ -116,3 +116,11 @@ require (
 
 replace github.com/dagweave/connector => ../..
 
+// dagweave is on Kubernetes 0.38, which no controller-runtime release compiles against yet
+// (its fake client, used here). Drop these once one does.
+replace (
+	k8s.io/api => k8s.io/api v0.37.2
+	k8s.io/apimachinery => k8s.io/apimachinery v0.37.2
+	k8s.io/client-go => k8s.io/client-go v0.37.2
+	k8s.io/kube-openapi => k8s.io/kube-openapi v0.0.0-20260721132016-d427ff9ee9ad
+)
