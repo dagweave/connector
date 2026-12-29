@@ -24,6 +24,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	connectorv1 "github.com/dagweave/connector/gen/dagweave/connector/v1"
 )
 
@@ -83,7 +86,7 @@ func TestPostgresOffloadReaderReadNodes(t *testing.T) {
 
 	// The parsed nodes merge into a StatusUpdate via the same mapping the watcher
 	// uses, so assert the merged, sorted result.
-	got := mapNodes(nodes, nil, nil, "ns", nil, nil)
+	got := mapNodes(&wfv1.Workflow{ObjectMeta: metav1.ObjectMeta{Namespace: "ns"}}, nodes, nil, nil, nil)
 	want := []*connectorv1.NodeStatus{
 		{Id: "wf-1", Name: "wf", Phase: connectorv1.WorkflowPhase_WORKFLOW_PHASE_RUNNING},
 		{Id: "wf-1-abc", Name: "step", Phase: connectorv1.WorkflowPhase_WORKFLOW_PHASE_SUCCEEDED, Message: "done"},

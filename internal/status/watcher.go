@@ -350,7 +350,7 @@ func (w *Watcher) reconcileWorkflow(ctx context.Context, req reconcile.Request) 
 				reason = offloadUnreadable
 			default:
 				nodes = off
-				su.Nodes = mapNodes(off, nodeResources, wf.Status.Synchronization, wf.Namespace, pods, w.Segments)
+				su.Nodes = mapNodes(&wf, off, nodeResources, pods, w.Segments)
 				reason = ""
 			}
 		}

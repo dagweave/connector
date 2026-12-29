@@ -359,9 +359,14 @@ type NodeStatus struct {
 	TemplateName string `protobuf:"bytes,18,opt,name=template_name,json=templateName,proto3" json:"template_name,omitempty"`
 	// Where the template came from when it was a templateRef into a
 	// WorkflowTemplate or ClusterWorkflowTemplate. Unset otherwise.
-	TemplateRef   *NodeTemplateRef `protobuf:"bytes,19,opt,name=template_ref,json=templateRef,proto3" json:"template_ref,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	TemplateRef *NodeTemplateRef `protobuf:"bytes,19,opt,name=template_ref,json=templateRef,proto3" json:"template_ref,omitempty"`
+	// How long a Suspend node waits before it resumes by itself: the duration as
+	// written in the step's template, which may be a parameter and not a plain
+	// time. Unset for a Suspend step with no duration, for every other node type,
+	// and from a connector too old to send it.
+	SuspendDuration *string `protobuf:"bytes,20,opt,name=suspend_duration,json=suspendDuration,proto3,oneof" json:"suspend_duration,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *NodeStatus) Reset() {
@@ -525,6 +530,13 @@ func (x *NodeStatus) GetTemplateRef() *NodeTemplateRef {
 		return x.TemplateRef
 	}
 	return nil
+}
+
+func (x *NodeStatus) GetSuspendDuration() string {
+	if x != nil && x.SuspendDuration != nil {
+		return *x.SuspendDuration
+	}
+	return ""
 }
 
 // NodeTemplateRef is Argo's node.templateRef: a template inside a
@@ -1054,7 +1066,7 @@ const file_dagweave_connector_v1_common_proto_rawDesc = "" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x10\n" +
 	"\x03uid\x18\x03 \x01(\tR\x03uid\x12(\n" +
-	"\x10argo_instance_id\x18\x04 \x01(\tR\x0eargoInstanceId\"\xae\a\n" +
+	"\x10argo_instance_id\x18\x04 \x01(\tR\x0eargoInstanceId\"\xf3\a\n" +
 	"\n" +
 	"NodeStatus\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
@@ -1078,11 +1090,13 @@ const file_dagweave_connector_v1_common_proto_rawDesc = "" +
 	"\tparent_id\x18\x10 \x01(\tR\bparentId\x12\x1b\n" +
 	"\tnode_type\x18\x11 \x01(\tR\bnodeType\x12#\n" +
 	"\rtemplate_name\x18\x12 \x01(\tR\ftemplateName\x12I\n" +
-	"\ftemplate_ref\x18\x13 \x01(\v2&.dagweave.connector.v1.NodeTemplateRefR\vtemplateRefB\f\n" +
+	"\ftemplate_ref\x18\x13 \x01(\v2&.dagweave.connector.v1.NodeTemplateRefR\vtemplateRef\x12.\n" +
+	"\x10suspend_duration\x18\x14 \x01(\tH\x02R\x0fsuspendDuration\x88\x01\x01B\f\n" +
 	"\n" +
 	"_exit_codeB\n" +
 	"\n" +
-	"\b_has_pod\"f\n" +
+	"\b_has_podB\x13\n" +
+	"\x11_suspend_duration\"f\n" +
 	"\x0fNodeTemplateRef\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
 	"\btemplate\x18\x02 \x01(\tR\btemplate\x12#\n" +

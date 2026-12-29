@@ -86,13 +86,14 @@ func toTimestamp(t metav1.Time) *timestamppb.Timestamp {
 // mapNodes turns Argo's node map into the connector's compact NodeStatus slice,
 // sorted by node id so the reported order is deterministic (Argo stores nodes in
 // a map with no stable iteration order).
+// nodes is separate from wf because offloaded ones are not on the workflow.
 // resources maps Argo node id -> the node's pod-spec resources; nil (or a missing
 // key) leaves NodeStatus.resources unset, which is correct for non-pod nodes.
 // pods is the same shape for the pod's own timestamps, and a missing key
 // leaves the caller with wall clock rather than an invented split.
 // segments is the OTLP receiver, or nil when it is not running; a node it has
 // measured nothing for carries no breakdown rather than one made of zeroes.
-func mapNodes(nodes wfv1.Nodes, resources map[string]*connectorv1.NodeResources, sync *wfv1.SynchronizationStatus, wfNamespace string, pods map[string]*podTimes, segments SegmentSource) []*connectorv1.NodeStatus {
+func mapNodes(wf *wfv1.Workflow, nodes wfv1.Nodes, resources map[string]*connectorv1.NodeResources, pods map[string]*podTimes, segments SegmentSource) []*connectorv1.NodeStatus {
 	if len(nodes) == 0 {
 		return nil
 	}
@@ -102,7 +103,7 @@ func mapNodes(nodes wfv1.Nodes, resources map[string]*connectorv1.NodeResources,
 	}
 	slices.Sort(ids)
 
-	holders := lockHolders(sync)
+	holders := lockHolders(wf.Status.Synchronization)
 	out := make([]*connectorv1.NodeStatus, 0, len(ids))
 	for _, id := range ids {
 		n := nodes[id]
@@ -123,7 +124,7 @@ func mapNodes(nodes wfv1.Nodes, resources map[string]*connectorv1.NodeResources,
 			Resources:  resources[n.ID],
 			StartedAt:  toTimestamp(n.StartedAt),
 			FinishedAt: toTimestamp(n.FinishedAt),
-			Wait:       nodeWait(n, holders, wfNamespace),
+			Wait:       nodeWait(n, holders, wf.Namespace),
 
 			ContainerStartedAt: pt.containerStart(),
 			PodCreatedAt:       pt.createdAt(),
@@ -137,9 +138,60 @@ func mapNodes(nodes wfv1.Nodes, resources map[string]*connectorv1.NodeResources,
 			NodeType:     string(n.Type),
 			TemplateName: n.TemplateName,
 			TemplateRef:  templateRef(n.TemplateRef),
+
+			SuspendDuration: suspendDuration(wf, nodes, n),
 		})
 	}
 	return out
+}
+
+// suspendDuration is the duration a Suspend node's template declares, as
+// written, or nil when it declares none or the template cannot be found.
+func suspendDuration(wf *wfv1.Workflow, nodes wfv1.Nodes, n wfv1.NodeStatus) *string {
+	if n.Type != wfv1.NodeTypeSuspend {
+		return nil
+	}
+	t := nodeTemplate(wf, nodes, n)
+	if t == nil || t.Suspend == nil || t.Suspend.Duration == "" {
+		return nil
+	}
+	return &t.Suspend.Duration
+}
+
+// nodeTemplate reads the template a node ran off the workflow. Argo's lookup is
+// by template name, which an inline template has none of, so that one is read
+// off the step or task in the enclosing template.
+func nodeTemplate(wf *wfv1.Workflow, nodes wfv1.Nodes, n wfv1.NodeStatus) *wfv1.Template {
+	if t := wf.GetTemplateFromSnapshot(wf.GetNodeTemplateKey(&n)); t != nil {
+		return t
+	}
+	boundary, ok := nodes[n.BoundaryID]
+	if !ok {
+		return nil
+	}
+	parent := nodeTemplate(wf, nodes, boundary)
+	if parent == nil {
+		return nil
+	}
+	// Argo names the node "<parent>[0].<step>" or "<parent>.<task>", and loops and
+	// retries add "(...)". The display name won't do: a template can set its own.
+	name, _, _ := strings.Cut(strings.TrimPrefix(n.Name, boundary.Name), "(")
+	_, name, _ = strings.Cut(name, ".")
+	for _, group := range parent.Steps {
+		for _, step := range group.Steps {
+			if step.Name == name {
+				return step.Inline
+			}
+		}
+	}
+	if parent.DAG != nil {
+		for _, task := range parent.DAG.Tasks {
+			if task.Name == name {
+				return task.Inline
+			}
+		}
+	}
+	return nil
 }
 
 func templateRef(r *wfv1.TemplateRef) *connectorv1.NodeTemplateRef {
@@ -617,7 +669,7 @@ func workflowToStatusUpdate(wf *wfv1.Workflow, argoInstanceID string, resources 
 		StartedAt:         toTimestamp(wf.Status.StartedAt),
 		FinishedAt:        toTimestamp(wf.Status.FinishedAt),
 		Progress:          string(wf.Status.Progress),
-		Nodes:             mapNodes(wf.Status.Nodes, resources, wf.Status.Synchronization, wf.Namespace, pods, segments),
+		Nodes:             mapNodes(wf, wf.Status.Nodes, resources, pods, segments),
 		TraceId:           wf.Annotations[annotationTraceID],
 		ParentWorkflowUid: parentWorkflowUID(wf),
 	}
