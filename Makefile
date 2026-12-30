@@ -378,7 +378,7 @@ proto-drift: ## Fail if dagweave's vendored copy of these protos differs from ou
 	@dagweave="$$($(CONTRACT_WORKSPACE))"; \
 	diff -ru proto/dagweave "$$dagweave/proto/dagweave" || { \
 		echo "proto-drift: dagweave's copy differs from ours (diff above)." \
-			"This repo owns these files: copy the tree over there and re-run buf generate." >&2; \
+			"This repo owns these files: copy the tree over there, then move its go.mod require of github.com/dagweave/connector and its CONNECTOR_REF to the same commit." >&2; \
 		exit 1; \
 	}
 

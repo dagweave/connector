@@ -6,9 +6,11 @@ is always the client: it dials dagweave outbound, and dagweave hosts the server
 side. See [docs/contract.md](../docs/contract.md) for what the calls mean.
 
 **This repo is canonical.** Change the contract here first. dagweave keeps a
-verbatim copy at `proto/dagweave/connector/v1/` so it can generate its own Go
-server bindings, and nothing syncs the two: an edit here has to be copied there
-and followed by a `buf generate` in that repo, in the same change.
+verbatim copy at `proto/dagweave/connector/v1/` and imports the Go bindings from
+this module. Nothing syncs the copy: after an edit here, re-copy the protos there,
+move the `github.com/dagweave/connector` require in its `go.mod` to that connector
+commit, and move `CONNECTOR_REF` in its Makefile to the same one, all in one
+commit.
 
 `make proto-drift` diffs the two trees and fails on any difference; `make check`
 runs it. It needs a dagweave checkout, `../dagweave` by default or
