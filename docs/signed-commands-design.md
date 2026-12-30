@@ -84,9 +84,10 @@ read (a ConfigMap or the ConnectorConfig status need no new dependency), or the
 window has to be argued away. Either way it needs an explicit decision.
 
 **Both sides move together.** `proto/` is duplicated in the connector and in
-dagweave and kept in sync by hand. A field added to `Command` is two changes plus
-two regenerations, and the contract module in `test/contract` is the only thing
-that would catch them drifting.
+dagweave and kept in sync by hand. A field added to `Command` is changed and
+regenerated here, then dagweave takes the copy and moves its pins to that commit
+(see [proto/README.md](../proto/README.md)). `make proto-drift` catches the two
+copies drifting.
 
 ## Recommendation
 
