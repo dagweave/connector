@@ -97,3 +97,19 @@ jobs:
           echo "$TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin
           helm package charts/connector --app-version "$TAG" --destination dist
           helm push dist/connector-*.tgz "$CHART_REPO"
+
+  github-release:
+    if: ${{ !github.event.repository.private }}
+    needs: chart
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # A page that already exists is left alone, so a rerun passes and a hand-written page is kept.
+      - name: Create the GitHub Release page
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --generate-notes

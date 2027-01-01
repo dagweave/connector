@@ -162,6 +162,15 @@ three before it pushes anything, so a re-run, a moved tag or a forgotten bump
 cannot redefine a version someone has installed. To recover, bump `Chart.yaml`,
 tag again, higher.
 
+Once the image and chart are published, the tag also creates the GitHub release
+page, with generated notes. A page written by hand first is kept.
+
+Publishing a release page is a rollout. Self-hosted dagweave servers with no pinned
+connector version (`CONNECTOR_TARGET_VERSION` unset) check the latest release every
+15 minutes and move their connectors to it, except those with self-update off or an
+image pinned by digest. Nothing checks that the image exists first, so publish a page
+by hand only once the tag's image is in the registry.
+
 The image tag and the version a connector reports back to dagweave are one string,
 so `v0.4.0` in the registry is `v0.4.0` on the heartbeat. See
 [CONTRIBUTING.md](CONTRIBUTING.md#helm-chart) and the chart's
