@@ -490,6 +490,12 @@ connector forward again if dagweave's target is newer. Neither can loop, because
 the version a connector reports is the same string as the tag it was published
 under.
 
+If Helm installed the release by server-side apply, as Helm 4 does, self-update
+writes the tag under Helm's field manager, so the next upgrade does not conflict.
+A connector older than chart 0.17.6 wrote it under its own. If `helm upgrade`
+then fails with `conflict with "manager"` on the image, run it once with
+`--force-conflicts`.
+
 Set `selfUpdate.enabled=false` if you want the chart to be the only writer.
 
 ## Key values
