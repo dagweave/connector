@@ -123,8 +123,8 @@ func (u *Updater) ApplyVersion(ctx context.Context, requestedVersion string) (bo
 	return changed, err
 }
 
-// writeImage sets the image under the field manager that server-side applied the
-// container, if any. Helm 4 upgrades by server-side apply, and fails with a field
+// writeImage sets the image under the field manager that server-side applied it or
+// the whole Deployment, if any. Helm 4 upgrades by server-side apply, and fails with a field
 // conflict once any other manager owns the image.
 func (u *Updater) writeImage(ctx context.Context, dep *appsv1.Deployment, idx int, image string) error {
 	applied, manager, err := u.applied(dep)
@@ -148,8 +148,10 @@ func (u *Updater) writeImage(ctx context.Context, dep *appsv1.Deployment, idx in
 
 // applied returns what one manager last server-side applied for the Deployment, and
 // that manager's name, preferring the one that still owns the image. An earlier
-// self-update may have taken the image from it, so owning the container is enough.
-// It returns nil when nobody applied the container.
+// self-update may have taken the image from it, so the manager that applied the
+// container and the selector, which every whole Deployment has, will do. One that
+// applied only part of the container will not: its next apply would drop the image.
+// It returns nil when there is neither.
 func (u *Updater) applied(dep *appsv1.Deployment) (found *appsac.DeploymentApplyConfiguration, manager string, err error) {
 	for _, entry := range dep.ManagedFields {
 		if entry.Operation != metav1.ManagedFieldsOperationApply || entry.Subresource != "" {
@@ -169,7 +171,9 @@ func (u *Updater) applied(dep *appsv1.Deployment) (found *appsac.DeploymentApply
 			if c.Image != nil {
 				return ac, entry.Manager, nil
 			}
-			found, manager = ac, entry.Manager
+			if ac.Spec.Selector != nil {
+				found, manager = ac, entry.Manager
+			}
 		}
 	}
 	return found, manager, nil

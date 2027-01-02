@@ -161,6 +161,52 @@ func TestApplyVersion_HelmCanStillUpgrade(t *testing.T) {
 		}
 	})
 
+	t.Run("nobody applied the image and another applier owns part of the container", func(t *testing.T) {
+		inject := func(name string) {
+			t.Helper()
+			err := c.Apply(ctx, appsac.Deployment(name, "default").WithSpec(appsac.DeploymentSpec().
+				WithTemplate(coreac.PodTemplateSpec().WithSpec(coreac.PodSpec().WithContainers(
+					coreac.Container().WithName(testContainer).WithEnv(coreac.EnvVar().WithName("A").WithValue("b")))))),
+				client.FieldOwner("injector"))
+			if err != nil {
+				t.Errorf("second applier on %s: %v", name, err)
+			}
+		}
+
+		// Helm applied the Deployment, and an earlier self-update took the image.
+		if err := helmApply("taken-shared", "repo/connector:v1"); err != nil {
+			t.Fatalf("install: %v", err)
+		}
+		taken := get(t, "taken-shared")
+		patch := client.MergeFrom(taken.DeepCopy())
+		taken.Spec.Template.Spec.Containers[0].Image = "repo/connector:v1.5"
+		if err := c.Patch(ctx, &taken, patch, client.FieldOwner("manager")); err != nil {
+			t.Fatalf("old self-update: %v", err)
+		}
+		// This entry has to sort after Helm's, as above.
+		time.Sleep(1100 * time.Millisecond)
+		inject("taken-shared")
+		update(t, "taken-shared", "v2")
+		inject("taken-shared")
+		upgrade(t, "taken-shared")
+
+		// Nobody applied the whole Deployment.
+		labels := map[string]string{"app": "plain-shared"}
+		plain := managerDeployment("default", "repo/connector:v1")
+		plain.Name = "plain-shared"
+		plain.Spec.Selector = &metav1.LabelSelector{MatchLabels: labels}
+		plain.Spec.Template.Labels = labels
+		if err := c.Create(ctx, plain); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		inject("plain-shared")
+		u := &Updater{Client: c, Reader: c, Namespace: "default", Name: "plain-shared", Container: testContainer}
+		if changed, err := u.ApplyVersion(ctx, "v2"); err != nil || !changed {
+			t.Fatalf("ApplyVersion = %v, %v; want changed", changed, err)
+		}
+		inject("plain-shared")
+	})
+
 	t.Run("not installed by server-side apply", func(t *testing.T) {
 		labels := map[string]string{"app": "plain"}
 		dep := managerDeployment("default", "repo/connector:v1")
