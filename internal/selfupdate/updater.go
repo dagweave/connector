@@ -33,7 +33,9 @@ import (
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	appsac "k8s.io/client-go/applyconfigurations/apps/v1"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -71,8 +73,9 @@ type Updater struct {
 //     no-op (changed=false), which prevents an update loop;
 //   - an image pinned by digest is rejected with an error and nothing is
 //     patched; a tag cannot be swapped into a digest reference;
-//   - only the manager container's image is written; the patch is a strategic
-//     merge computed from a deep copy, so no other field is touched.
+//   - only the manager container's image changes: a server-side apply repeats
+//     what that manager already applied, and otherwise a merge patch is computed
+//     from a deep copy.
 //
 // Conflicts from a concurrent write are retried against a fresh read.
 func (u *Updater) ApplyVersion(ctx context.Context, requestedVersion string) (bool, error) {
@@ -111,15 +114,69 @@ func (u *Updater) ApplyVersion(ctx context.Context, requestedVersion string) (bo
 			return nil
 		}
 
-		patch := client.MergeFrom(dep.DeepCopy())
-		dep.Spec.Template.Spec.Containers[idx].Image = desired
-		if err := u.Client.Patch(ctx, &dep, patch); err != nil {
+		if err := u.writeImage(ctx, &dep, idx, desired); err != nil {
 			return fmt.Errorf("patch own Deployment %s: %w", key, err)
 		}
 		changed = true
 		return nil
 	})
 	return changed, err
+}
+
+// writeImage sets the image under the field manager that server-side applied it or
+// the whole Deployment, if any. Helm 4 upgrades by server-side apply, and fails with a field
+// conflict once any other manager owns the image.
+func (u *Updater) writeImage(ctx context.Context, dep *appsv1.Deployment, idx int, image string) error {
+	applied, manager, err := u.applied(dep)
+	if err != nil {
+		return err
+	}
+	if applied == nil {
+		patch := client.MergeFrom(dep.DeepCopy())
+		dep.Spec.Template.Spec.Containers[idx].Image = image
+		return u.Client.Patch(ctx, dep, patch)
+	}
+	for i := range applied.Spec.Template.Spec.Containers {
+		if c := &applied.Spec.Template.Spec.Containers[i]; *c.Name == u.Container {
+			c.WithImage(image)
+		}
+	}
+	// The resourceVersion stops a configuration read before a concurrent upgrade from reverting it.
+	applied.WithResourceVersion(dep.ResourceVersion)
+	return u.Client.Apply(ctx, applied, client.FieldOwner(manager), client.ForceOwnership)
+}
+
+// applied returns what one manager last server-side applied for the Deployment, and
+// that manager's name, preferring the one that still owns the image. An earlier
+// self-update may have taken the image from it, so the manager that applied the
+// container and the selector, which every whole Deployment has, will do. One that
+// applied only part of the container will not: its next apply would drop the image.
+// It returns nil when there is neither.
+func (u *Updater) applied(dep *appsv1.Deployment) (found *appsac.DeploymentApplyConfiguration, manager string, err error) {
+	for _, entry := range dep.ManagedFields {
+		if entry.Operation != metav1.ManagedFieldsOperationApply || entry.Subresource != "" {
+			continue
+		}
+		ac, err := appsac.ExtractDeployment(dep, entry.Manager)
+		if err != nil {
+			return nil, "", fmt.Errorf("read what %q applied: %w", entry.Manager, err)
+		}
+		if ac.Spec == nil || ac.Spec.Template == nil || ac.Spec.Template.Spec == nil {
+			continue
+		}
+		for _, c := range ac.Spec.Template.Spec.Containers {
+			if c.Name == nil || *c.Name != u.Container {
+				continue
+			}
+			if c.Image != nil {
+				return ac, entry.Manager, nil
+			}
+			if ac.Spec.Selector != nil {
+				found, manager = ac, entry.Manager
+			}
+		}
+	}
+	return found, manager, nil
 }
 
 // swapImageTag returns image with its tag replaced by newTag, preserving the
